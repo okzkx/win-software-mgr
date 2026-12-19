@@ -141,8 +141,8 @@ pub fn looks_like_installer_filename(filename: &str) -> bool {
     INSTALLER_HINTS.iter().any(|hint| lower.contains(hint))
 }
 
-/// 扫描 Scoop 与 Cargo 安装的命令行/便携应用目录
-#[derive(Debug, Clone)]
+/// 扫描 Scoop、Winget、Cargo、uv 与 npm 本地包管理器工具（纯本地只读，不启动慢速子进程）
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageManagerApp {
     pub name: String,
     pub manager: &'static str,
@@ -151,12 +151,25 @@ pub struct PackageManagerApp {
 }
 
 pub fn discover_package_manager_apps() -> Vec<PackageManagerApp> {
-    let mut found = Vec::new();
     let Some(home) = dirs::home_dir() else {
-        return found;
+        return Vec::new();
     };
+    discover_package_manager_apps_in(
+        &home,
+        dirs::data_local_dir().as_deref(),
+        dirs::config_dir().as_deref(),
+    )
+}
 
-    // Scoop: ~/scoop/apps/<app>/current
+/// 可测试的包管理器本地发现核心（按工具集/包维度汇总，避免产生零散 0 B 噪声条目）
+pub fn discover_package_manager_apps_in(
+    home: &Path,
+    local_app_data: Option<&Path>,
+    roaming_app_data: Option<&Path>,
+) -> Vec<PackageManagerApp> {
+    let mut found = Vec::new();
+
+    // 1. Scoop: ~/scoop/apps/<app>/current
     let scoop_apps = home.join("scoop").join("apps");
     if let Ok(entries) = std::fs::read_dir(&scoop_apps) {
         for entry in entries.flatten() {
@@ -180,7 +193,103 @@ pub fn discover_package_manager_apps() -> Vec<PackageManagerApp> {
         }
     }
 
+    // 2. Winget 便携包: %LOCALAPPDATA%\Microsoft\WinGet\Packages\<PkgId>
+    if let Some(local) = local_app_data {
+        let winget_pkgs = local.join("Microsoft").join("WinGet").join("Packages");
+        if let Ok(entries) = std::fs::read_dir(&winget_pkgs) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() || !dir_has_non_empty_files(&path) {
+                    continue;
+                }
+                let raw_name = entry.file_name().to_string_lossy().to_string();
+                let clean_name = clean_winget_package_folder_name(&raw_name);
+                let exe = find_primary_executable(&path, &clean_name);
+                found.push(PackageManagerApp {
+                    name: clean_name,
+                    manager: "Winget",
+                    install_dir: path,
+                    executable: exe,
+                });
+            }
+        }
+    }
+
+    // 3. Cargo 全局命令行工具集: ~/.cargo/bin（按工具集汇总，避免几十个小 exe 刷屏）
+    let cargo_bin = home.join(".cargo").join("bin");
+    if cargo_bin.is_dir() && dir_has_non_empty_files(&cargo_bin) {
+        let exe = find_primary_executable(&cargo_bin, "cargo");
+        found.push(PackageManagerApp {
+            name: "Cargo 工具链与全局命令".to_string(),
+            manager: "Cargo",
+            install_dir: cargo_bin,
+            executable: exe,
+        });
+    }
+
+    // 4. uv / pipx 全局 Python 工具集
+    let uv_tools_candidates = [
+        local_app_data.map(|p| p.join("uv").join("tools")),
+        Some(home.join(".local").join("share").join("uv").join("tools")),
+        Some(home.join("pipx").join("venvs")),
+    ];
+    for candidate in uv_tools_candidates.into_iter().flatten() {
+        if candidate.is_dir() && dir_has_subdirs(&candidate) {
+            let mgr = if candidate.to_string_lossy().to_ascii_lowercase().contains("pipx") {
+                "pipx"
+            } else {
+                "uv"
+            };
+            found.push(PackageManagerApp {
+                name: format!("{mgr} 全局 Python 工具集"),
+                manager: mgr,
+                install_dir: candidate,
+                executable: None,
+            });
+            break;
+        }
+    }
+
+    // 5. npm 全局包目录: %APPDATA%\npm\node_modules
+    if let Some(roaming) = roaming_app_data {
+        let npm_modules = roaming.join("npm").join("node_modules");
+        if npm_modules.is_dir() && dir_has_subdirs(&npm_modules) {
+            found.push(PackageManagerApp {
+                name: "npm 全局命令行工具集".to_string(),
+                manager: "npm",
+                install_dir: npm_modules,
+                executable: None,
+            });
+        }
+    }
+
     found
+}
+
+fn clean_winget_package_folder_name(raw: &str) -> String {
+    let base = raw.split("_Microsoft.Winget").next().unwrap_or(raw);
+    let trimmed = base.rsplit('.').next().unwrap_or(base).trim();
+    if trimmed.is_empty() {
+        raw.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn dir_has_non_empty_files(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    rd.flatten()
+        .take(64)
+        .any(|e| e.metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
+}
+
+fn dir_has_subdirs(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    rd.flatten().take(32).any(|e| e.path().is_dir())
 }
 
 /// 在目录顶层（及 bin 子目录）寻找最可能的主可执行文件
@@ -233,4 +342,81 @@ pub fn find_primary_executable(dir: &Path, preferred_name: &str) -> Option<PathB
     candidates
         .into_iter()
         .max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::classifier::function_classifier::classify_app_function;
+    use crate::model::{AppRecord, FunctionCategory, InstallSource, UserRules};
+    use tempfile::TempDir;
+
+    #[test]
+    fn package_manager_discovery_groups_cli_tools_and_classifies_betopgame() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("Home");
+        let local = tmp.path().join("Local");
+        let roaming = tmp.path().join("Roaming");
+
+        // 构造 Cargo、uv、npm、Winget 本地目录
+        let cargo_bin = home.join(".cargo").join("bin");
+        std::fs::create_dir_all(&cargo_bin).unwrap();
+        std::fs::write(cargo_bin.join("rg.exe"), vec![1u8; 512]).unwrap();
+        std::fs::write(cargo_bin.join("fd.exe"), vec![1u8; 512]).unwrap();
+
+        let uv_tools = local.join("uv").join("tools").join("ruff");
+        std::fs::create_dir_all(&uv_tools).unwrap();
+
+        let npm_pkg = roaming.join("npm").join("node_modules").join("typescript");
+        std::fs::create_dir_all(&npm_pkg).unwrap();
+
+        let winget_pkg = local
+            .join("Microsoft")
+            .join("WinGet")
+            .join("Packages")
+            .join("BurntSushi.ripgrep.MSVC_Microsoft.Winget.Source_8wekyb3d8bbwe");
+        std::fs::create_dir_all(&winget_pkg).unwrap();
+        std::fs::write(winget_pkg.join("rg.exe"), vec![1u8; 1024]).unwrap();
+
+        // 空 Winget 目录不应产生 0 B 噪声
+        let empty_winget = local
+            .join("Microsoft")
+            .join("WinGet")
+            .join("Packages")
+            .join("Empty.Pkg_Microsoft.Winget.Source");
+        std::fs::create_dir_all(&empty_winget).unwrap();
+
+        let apps = discover_package_manager_apps_in(&home, Some(&local), Some(&roaming));
+        assert_eq!(apps.len(), 4);
+        assert!(apps.iter().any(|a| a.manager == "Cargo"));
+        assert!(apps.iter().any(|a| a.manager == "uv"));
+        assert!(apps.iter().any(|a| a.manager == "npm"));
+        assert!(apps.iter().any(|a| a.manager == "Winget"));
+
+        // 验证待修复 F-04：北通手柄客户端 BetopGame 自动归入游戏与平台
+        let betop = AppRecord {
+            id: "betopgame".to_string(),
+            name: "BetopGame".to_string(),
+            version: None,
+            publisher: Some("Betop".to_string()),
+            install_source: InstallSource::RegistrySystem,
+            function_category: FunctionCategory::OtherApps,
+            function_overridden: false,
+            function_reason: String::new(),
+            install_location: Some(r"D:\Softwares\BetopGame".to_string()),
+            executable_path: None,
+            uninstall_command: None,
+            install_date: None,
+            estimated_registry_bytes: None,
+            attributed_bytes: 0,
+            attributed_file_count: 0,
+            attributed_unit_ids: Vec::new(),
+            role_bytes: Default::default(),
+            shortcuts: Vec::new(),
+            identity_tokens: Vec::new(),
+            git_info: None,
+        };
+        let (cat, _, _) = classify_app_function(&betop, &UserRules::default());
+        assert_eq!(cat, FunctionCategory::Gaming);
+    }
 }
