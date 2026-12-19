@@ -2,6 +2,7 @@
 
 pub mod anchors;
 pub mod appx;
+pub mod authenticode;
 pub mod file_associations;
 pub mod filesystem;
 pub mod game_launchers;
