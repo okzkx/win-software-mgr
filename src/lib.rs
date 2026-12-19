@@ -4,6 +4,7 @@ pub mod actions;
 pub mod catalog;
 pub mod classifier;
 pub mod format;
+pub mod fs_tree;
 pub mod model;
 pub mod scanner;
 pub mod ui;
