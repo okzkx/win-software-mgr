@@ -4,6 +4,7 @@ pub mod protocol;
 pub mod server;
 pub mod session;
 pub mod tools_catalog;
+pub mod tools_cleanup;
 pub mod tools_organize;
 pub mod tools_readonly;
 
@@ -788,5 +789,137 @@ mod tests {
         // 校验审计日志同时记录了归档与撤销
         let records = server.session().audit_log_store().read_by_batch(&plan_id);
         assert_eq!(records.len(), 4);
+    }
+
+    #[test]
+    fn cleanup_mcp_tools_enforce_two_phase_guard_recycle_bin_and_audit_query() {
+        let tmp = TempDir::new().unwrap();
+        let catalog_dir = tmp.path().join("catalog");
+        let cache_dir = tmp.path().join("cache");
+
+        let cache_file = tmp.path().join("shader_cache_old.tmp");
+        let git_repo = tmp.path().join("ImportantRepo");
+        std::fs::write(&cache_file, b"regenerable-cache-payload").unwrap();
+        std::fs::create_dir_all(git_repo.join(".git")).unwrap();
+
+        let mut server = McpServer::new(McpSession::new_with_dirs(catalog_dir, cache_dir));
+
+        // 1. 绕过预览直接执行必须被拒
+        let bypass = call_tool(
+            &mut server,
+            "winatlas_execute_cleanup",
+            json!({
+                "plan_id": "non-existent",
+                "digest": "0000",
+                "user_confirmed": true,
+                "confirmation_note": "尝试绕过"
+            }),
+        );
+        assert_eq!(bypass["isError"], true);
+        assert_eq!(bypass["structuredContent"]["code"], "PLAN_NOT_FOUND");
+
+        // 2. 仅包含禁区与未放行高风险资产的计划不可执行
+        let blocked_plan = call_tool(
+            &mut server,
+            "winatlas_plan_cleanup",
+            json!({
+                "paths": [
+                    r"C:\Windows\System32",
+                    git_repo.to_string_lossy()
+                ]
+            }),
+        );
+        assert_eq!(blocked_plan["isError"], false);
+        assert_eq!(blocked_plan["structuredContent"]["allowed_count"], 0);
+        assert_eq!(blocked_plan["structuredContent"]["blocked_count"], 2);
+        let b_id = blocked_plan["structuredContent"]["plan_id"].as_str().unwrap();
+        let b_dg = blocked_plan["structuredContent"]["digest"].as_str().unwrap();
+        let exec_blocked = call_tool(
+            &mut server,
+            "winatlas_execute_cleanup",
+            json!({
+                "plan_id": b_id,
+                "digest": b_dg,
+                "user_confirmed": true,
+                "confirmation_note": "即使确认也不得清理禁区"
+            }),
+        );
+        assert_eq!(exec_blocked["isError"], true);
+        assert_eq!(exec_blocked["structuredContent"]["code"], "NO_ALLOWED_ITEMS");
+
+        // 3. 混合预览（1 个合法缓存 + 1 个系统禁区）
+        let plan_res = call_tool(
+            &mut server,
+            "winatlas_plan_cleanup",
+            json!({
+                "paths": [
+                    cache_file.to_string_lossy(),
+                    r"C:\Windows\win.ini"
+                ]
+            }),
+        );
+        assert_eq!(plan_res["isError"], false);
+        assert_eq!(plan_res["structuredContent"]["allowed_count"], 1);
+        assert_eq!(plan_res["structuredContent"]["blocked_count"], 1);
+        let plan_id = plan_res["structuredContent"]["plan_id"].as_str().unwrap().to_string();
+        let digest = plan_res["structuredContent"]["digest"].as_str().unwrap().to_string();
+
+        // 篡改摘要/缺确认说明/未确认全部拒绝且零文件受损
+        let bad_dg = call_tool(
+            &mut server,
+            "winatlas_execute_cleanup",
+            json!({
+                "plan_id": plan_id,
+                "digest": "tampered",
+                "user_confirmed": true,
+                "confirmation_note": "确认"
+            }),
+        );
+        assert_eq!(bad_dg["isError"], true);
+        assert_eq!(bad_dg["structuredContent"]["code"], "PLAN_DIGEST_MISMATCH");
+
+        let no_note = call_tool(
+            &mut server,
+            "winatlas_execute_cleanup",
+            json!({
+                "plan_id": plan_id,
+                "digest": digest,
+                "user_confirmed": true,
+                "confirmation_note": "   "
+            }),
+        );
+        assert_eq!(no_note["isError"], true);
+        assert_eq!(no_note["structuredContent"]["code"], "CONFIRMATION_NOTE_REQUIRED");
+        assert!(cache_file.exists());
+
+        // 4. 合法两阶段确认执行 -> 真实移入 Windows 回收站
+        let exec_ok = call_tool(
+            &mut server,
+            "winatlas_execute_cleanup",
+            json!({
+                "plan_id": plan_id,
+                "digest": digest,
+                "user_confirmed": true,
+                "confirmation_note": "用户确认清理沙箱临时缓存到回收站"
+            }),
+        );
+        assert_eq!(exec_ok["isError"], false);
+        assert_eq!(exec_ok["structuredContent"]["succeeded_count"], 1);
+        assert_eq!(exec_ok["structuredContent"]["skipped_count"], 1);
+        assert!(!cache_file.exists());
+        assert!(git_repo.exists());
+
+        // 5. 查询审计日志核验记录与释放体积准确
+        let log_res = call_tool(
+            &mut server,
+            "winatlas_cleanup_audit_log",
+            json!({ "operation_kind": "recycle_clean", "batch_id": plan_id }),
+        );
+        assert_eq!(log_res["isError"], false);
+        assert_eq!(log_res["structuredContent"]["total_records"], 1);
+        assert_eq!(
+            log_res["structuredContent"]["items"][0]["target_path"],
+            "Windows 回收站"
+        );
     }
 }
