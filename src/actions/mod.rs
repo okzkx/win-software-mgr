@@ -1,4 +1,7 @@
-//! Windows 桌面安全动作：在资源管理器中定位文件/目录、启动可执行程序与打开本地 Git 清册目录。
+//! Windows 桌面安全动作：资源管理器定位、启动程序、通用路径安全守卫与操作审计日志。
+
+pub mod audit_log;
+pub mod safety;
 
 use std::path::Path;
 use std::process::Command;
