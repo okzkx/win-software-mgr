@@ -530,11 +530,12 @@ fn build_canonical_apps(
         });
     }
 
-    // 合并 Scoop / 包管理器应用
+    // 合并 Scoop / Winget / Cargo / uv / npm 包管理器应用，并登记锚点
     for pkg in pkg_apps {
         let id = slugify_id(&pkg.name);
-        by_key.entry(id.clone()).or_insert_with(|| AppRecord {
-            id,
+        let dir_str = pkg.install_dir.to_string_lossy().to_string();
+        let entry = by_key.entry(id.clone()).or_insert_with(|| AppRecord {
+            id: id.clone(),
             name: pkg.name.clone(),
             version: None,
             publisher: Some(pkg.manager.to_string()),
@@ -542,7 +543,7 @@ fn build_canonical_apps(
             function_category: FunctionCategory::OtherApps,
             function_overridden: false,
             function_reason: String::new(),
-            install_location: Some(pkg.install_dir.to_string_lossy().to_string()),
+            install_location: Some(dir_str.clone()),
             executable_path: pkg.executable.map(|p| p.to_string_lossy().to_string()),
             uninstall_command: None,
             install_date: None,
@@ -554,6 +555,15 @@ fn build_canonical_apps(
             shortcuts: Vec::new(),
             identity_tokens: Vec::new(),
             git_info: None,
+        });
+        anchors.insert_anchor(AuthorityAnchor {
+            path_key: dir_str,
+            app_id_hint: entry.id.clone(),
+            app_name: entry.name.clone(),
+            source: AuthorityAnchorSource::PackageManagerTool,
+            role: AttributionRole::InstallFiles,
+            confidence: 95,
+            detail: format!("{} 包管理器目录", pkg.manager),
         });
     }
 
