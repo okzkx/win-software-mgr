@@ -549,6 +549,7 @@ fn inspect_single_unit(
                 category: NonAppCategory::Uncategorized,
                 confidence: 0,
                 reason: String::new(),
+                associated_app: None,
             },
         });
     }
@@ -601,6 +602,7 @@ fn inspect_single_unit(
             category: NonAppCategory::Uncategorized,
             confidence: 0,
             reason: String::new(),
+            associated_app: None,
         },
     })
 }

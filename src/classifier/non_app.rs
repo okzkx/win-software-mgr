@@ -1,8 +1,11 @@
 //! 非应用文件分类器：把不属于任何已安装应用的目录与文件合理划分为 11 个语义类别。
 
+use std::collections::HashMap;
+
 use crate::catalog::{KNOWN_SYSTEM_DIR_NAMES, KNOWN_TEMP_AND_CACHE_DIR_NAMES};
 use crate::format::normalize_path_key;
 use crate::model::{FileOwnership, FileUnit, NonAppCategory, ScanRootKind, UserRules};
+use crate::scanner::anchors::FileAssociationInfo;
 use crate::scanner::portable_git::looks_like_installer_filename;
 
 const DOC_EXTENSIONS: &[&str] = &[
@@ -55,29 +58,65 @@ const SCRIPT_AND_CONFIG_EXTENSIONS: &[&str] = &[
     "pem", "crt", "cer", "key", "pub", "ovpn", "rdp",
 ];
 
-/// 为未归属到任何已安装应用的 FileUnit 进行语义分类
+/// 为未归属到任何已安装应用的 FileUnit 进行语义分类（不附带后缀打开软件表）
 pub fn classify_non_app_unit(unit: &FileUnit, rules: &UserRules) -> FileOwnership {
+    classify_non_app_unit_with_associations(unit, rules, &HashMap::new())
+}
+
+/// 为未归属到任何已安装应用的 FileUnit 进行语义分类，并按系统后缀关联附加「常用打开软件」标注
+pub fn classify_non_app_unit_with_associations(
+    unit: &FileUnit,
+    rules: &UserRules,
+    file_associations: &HashMap<String, FileAssociationInfo>,
+) -> FileOwnership {
+    let associated_app = unit
+        .dominant_extension
+        .as_deref()
+        .and_then(|ext| file_associations.get(&ext.to_ascii_lowercase()))
+        .map(|info| info.app_name.clone());
+
+    let mut ownership = classify_non_app_core(unit, rules);
+    if let FileOwnership::NonApp {
+        associated_app: ref mut slot,
+        ..
+    } = ownership
+    {
+        *slot = associated_app;
+    }
+    ownership
+}
+
+fn non_app_result(category: NonAppCategory, confidence: u8, reason: String) -> FileOwnership {
+    FileOwnership::NonApp {
+        category,
+        confidence,
+        reason,
+        associated_app: None,
+    }
+}
+
+fn classify_non_app_core(unit: &FileUnit, rules: &UserRules) -> FileOwnership {
     let unit_key = normalize_path_key(&unit.path);
     let lower_name = unit.name.to_ascii_lowercase();
 
-    // 1. 用户路径覆盖规则
-    if let Some(&cat) = rules.path_non_app_overrides.get(&unit_key) {
-        return FileOwnership::NonApp {
-            category: cat,
-            confidence: 100,
-            reason: "由用户手动分类规则指定".to_string(),
-        };
+    // 1. 用户路径覆盖规则（支持最长前缀目录子树继承）
+    if let Some((cat, inherited)) = lookup_path_non_app_override(&unit_key, rules) {
+        return non_app_result(
+            cat,
+            100,
+            if inherited {
+                "继承父目录用户手动分类规则".to_string()
+            } else {
+                "由用户手动分类规则指定".to_string()
+            },
+        );
     }
 
     // 2. 用户扩展名覆盖规则
     if let Some(ext) = &unit.dominant_extension
         && let Some(&cat) = rules.extension_non_app_overrides.get(ext)
     {
-        return FileOwnership::NonApp {
-            category: cat,
-            confidence: 96,
-            reason: format!("由用户扩展名规则（.{ext}）指定"),
-        };
+        return non_app_result(cat, 96, format!("由用户扩展名规则（.{ext}）指定"));
     }
 
     // 3. 本地 Git 仓库（高价值开发资产，优先识别）
@@ -86,11 +125,7 @@ pub fn classify_non_app_unit(unit: &FileUnit, rules: &UserRules) -> FileOwnershi
             Some(url) => format!("Git 仓库（分支 {}，远端 {}）", git.branch, url),
             None => format!("本地 Git 仓库（分支 {}）", git.branch),
         };
-        return FileOwnership::NonApp {
-            category: NonAppCategory::SourceAndGitRepos,
-            confidence: 98,
-            reason: detail,
-        };
+        return non_app_result(NonAppCategory::SourceAndGitRepos, 98, detail);
     }
 
     // 4. 明确的临时文件、崩溃转储与着色器缓存
@@ -104,10 +139,10 @@ pub fn classify_non_app_unit(unit: &FileUnit, rules: &UserRules) -> FileOwnershi
                 .as_deref()
                 .is_some_and(|e| TEMP_EXTENSIONS.contains(&e)))
     {
-        return FileOwnership::NonApp {
-            category: NonAppCategory::TempAndCache,
-            confidence: 92,
-            reason: if unit.is_dir {
+        return non_app_result(
+            NonAppCategory::TempAndCache,
+            92,
+            if unit.is_dir {
                 format!("目录名 “{}” 属于系统或软件临时缓存/日志区", unit.name)
             } else {
                 format!(
@@ -115,19 +150,19 @@ pub fn classify_non_app_unit(unit: &FileUnit, rules: &UserRules) -> FileOwnershi
                     unit.dominant_extension.as_deref().unwrap_or("tmp")
                 )
             },
-        };
+        );
     }
 
     // 5. Windows 系统组件与底层运行库
     if is_known_system_unit(unit, &lower_name) {
-        return FileOwnership::NonApp {
-            category: NonAppCategory::SystemAndRuntimes,
-            confidence: 90,
-            reason: format!(
+        return non_app_result(
+            NonAppCategory::SystemAndRuntimes,
+            90,
+            format!(
                 "位于 {} 的系统组件、字体或公共运行库文件",
                 unit.root_label
             ),
-        };
+        );
     }
 
     // 6. 安装包与磁盘镜像（未关联到已安装应用）
@@ -138,11 +173,11 @@ pub fn classify_non_app_unit(unit: &FileUnit, rules: &UserRules) -> FileOwnershi
                 .as_deref()
                 .is_some_and(|e| INSTALLER_OR_IMAGE_EXTENSIONS.contains(&e)))
     {
-        return FileOwnership::NonApp {
-            category: NonAppCategory::InstallersAndImages,
-            confidence: 93,
-            reason: "独立的软件安装包或镜像文件，未匹配到当前已安装应用".to_string(),
-        };
+        return non_app_result(
+            NonAppCategory::InstallersAndImages,
+            93,
+            "独立的软件安装包或镜像文件，未匹配到当前已安装应用".to_string(),
+        );
     }
 
     // 7. 位于 AppData / ProgramData / Program Files 且未匹配到任何已安装应用的目录 → 孤立软件残留
@@ -167,11 +202,11 @@ pub fn classify_non_app_unit(unit: &FileUnit, rules: &UserRules) -> FileOwnershi
                 unit.root_label
             )
         };
-        return FileOwnership::NonApp {
-            category: NonAppCategory::OrphanedAppResidue,
-            confidence: if unit.has_cache_or_log_signals { 86 } else { 78 },
-            reason: evidence,
-        };
+        return non_app_result(
+            NonAppCategory::OrphanedAppResidue,
+            if unit.has_cache_or_log_signals { 86 } else { 78 },
+            evidence,
+        );
     }
 
     // 7.5 位于 AppData / ProgramData 顶层的零散残留数据文件（如 GUID 文件、.dat/.db/.pol/.resmoncfg）
@@ -179,110 +214,110 @@ pub fn classify_non_app_unit(unit: &FileUnit, rules: &UserRules) -> FileOwnershi
         let is_guid_or_hash = (lower_name.starts_with('{') && lower_name.ends_with('}'))
             || (lower_name.len() == 32 && lower_name.chars().all(|c| c.is_ascii_hexdigit()));
         if is_guid_or_hash || lower_name.ends_with(".pol") || lower_name.ends_with(".resmoncfg") {
-            return FileOwnership::NonApp {
-                category: NonAppCategory::SystemAndRuntimes,
-                confidence: 82,
-                reason: format!("位于 {} 的系统配置或注册标记文件", unit.root_label),
-            };
+            return non_app_result(
+                NonAppCategory::SystemAndRuntimes,
+                82,
+                format!("位于 {} 的系统配置或注册标记文件", unit.root_label),
+            );
         }
-        return FileOwnership::NonApp {
-            category: NonAppCategory::OrphanedAppResidue,
-            confidence: 76,
-            reason: format!("位于 {} 的零散应用数据文件，未关联到已安装软件", unit.root_label),
-        };
+        return non_app_result(
+            NonAppCategory::OrphanedAppResidue,
+            76,
+            format!("位于 {} 的零散应用数据文件，未关联到已安装软件", unit.root_label),
+        );
     }
 
     // 8. 游戏数据与存档目录/文件
     if is_game_data_unit(unit, &lower_name) {
-        return FileOwnership::NonApp {
-            category: NonAppCategory::GameDataAndSaves,
-            confidence: 85,
-            reason: "命中游戏存档、模组或资源包特征".to_string(),
-        };
+        return non_app_result(
+            NonAppCategory::GameDataAndSaves,
+            85,
+            "命中游戏存档、模组或资源包特征".to_string(),
+        );
     }
 
     // 9. 按主导扩展名（单文件或目录内最常见文件类型）判定语义类别
     if let Some(ext) = unit.dominant_extension.as_deref() {
         if CODE_EXTENSIONS.contains(&ext) {
-            return FileOwnership::NonApp {
-                category: NonAppCategory::SourceAndGitRepos,
-                confidence: 86,
-                reason: format!("以源代码文件（.{ext}）为主"),
-            };
+            return non_app_result(
+                NonAppCategory::SourceAndGitRepos,
+                86,
+                format!("以源代码文件（.{ext}）为主"),
+            );
         }
         if DOC_EXTENSIONS.contains(&ext) {
-            return FileOwnership::NonApp {
-                category: NonAppCategory::PersonalDocuments,
-                confidence: 90,
-                reason: format!("个人文档与办公资料（.{ext}）"),
-            };
+            return non_app_result(
+                NonAppCategory::PersonalDocuments,
+                90,
+                format!("个人文档与办公资料（.{ext}）"),
+            );
         }
         if MEDIA_EXTENSIONS.contains(&ext) {
-            return FileOwnership::NonApp {
-                category: NonAppCategory::MediaAssets,
-                confidence: 90,
-                reason: format!("图片、视频、音频或 3D 创作素材（.{ext}）"),
-            };
+            return non_app_result(
+                NonAppCategory::MediaAssets,
+                90,
+                format!("图片、视频、音频或 3D 创作素材（.{ext}）"),
+            );
         }
         if ARCHIVE_EXTENSIONS.contains(&ext) {
-            return FileOwnership::NonApp {
-                category: NonAppCategory::Archives,
-                confidence: 92,
-                reason: format!("压缩归档文件（.{ext}）"),
-            };
+            return non_app_result(
+                NonAppCategory::Archives,
+                92,
+                format!("压缩归档文件（.{ext}）"),
+            );
         }
         if INSTALLER_OR_IMAGE_EXTENSIONS.contains(&ext) {
-            return FileOwnership::NonApp {
-                category: NonAppCategory::InstallersAndImages,
-                confidence: 88,
-                reason: format!("包含安装包或镜像文件（.{ext}）"),
-            };
+            return non_app_result(
+                NonAppCategory::InstallersAndImages,
+                88,
+                format!("包含安装包或镜像文件（.{ext}）"),
+            );
         }
         if SCRIPT_AND_CONFIG_EXTENSIONS.contains(&ext) {
-            return FileOwnership::NonApp {
-                category: NonAppCategory::ScriptsAndConfigs,
-                confidence: 84,
-                reason: format!("脚本、配置文件或独立快捷方式（.{ext}）"),
-            };
+            return non_app_result(
+                NonAppCategory::ScriptsAndConfigs,
+                84,
+                format!("脚本、配置文件或独立快捷方式（.{ext}）"),
+            );
         }
         if TEMP_EXTENSIONS.contains(&ext) {
-            return FileOwnership::NonApp {
-                category: NonAppCategory::TempAndCache,
-                confidence: 85,
-                reason: format!("以临时或日志文件（.{ext}）为主"),
-            };
+            return non_app_result(
+                NonAppCategory::TempAndCache,
+                85,
+                format!("以临时或日志文件（.{ext}）为主"),
+            );
         }
         if SYSTEM_EXTENSIONS.contains(&ext) {
-            return FileOwnership::NonApp {
-                category: NonAppCategory::SystemAndRuntimes,
-                confidence: 82,
-                reason: format!("以动态库、字体或系统文件（.{ext}）为主"),
-            };
+            return non_app_result(
+                NonAppCategory::SystemAndRuntimes,
+                82,
+                format!("以动态库、字体或系统文件（.{ext}）为主"),
+            );
         }
     }
 
     // 10. 若目录内主要文件都是安装包或未命中上述主导扩展名，检查全部扩展名分布
     for (ext, _) in &unit.extension_counts {
         if DOC_EXTENSIONS.contains(&ext.as_str()) {
-            return FileOwnership::NonApp {
-                category: NonAppCategory::PersonalDocuments,
-                confidence: 75,
-                reason: format!("目录内包含文档资料（.{ext}）"),
-            };
+            return non_app_result(
+                NonAppCategory::PersonalDocuments,
+                75,
+                format!("目录内包含文档资料（.{ext}）"),
+            );
         }
         if MEDIA_EXTENSIONS.contains(&ext.as_str()) {
-            return FileOwnership::NonApp {
-                category: NonAppCategory::MediaAssets,
-                confidence: 75,
-                reason: format!("目录内包含影音或图像素材（.{ext}）"),
-            };
+            return non_app_result(
+                NonAppCategory::MediaAssets,
+                75,
+                format!("目录内包含影音或图像素材（.{ext}）"),
+            );
         }
         if CODE_EXTENSIONS.contains(&ext.as_str()) {
-            return FileOwnership::NonApp {
-                category: NonAppCategory::SourceAndGitRepos,
-                confidence: 74,
-                reason: format!("目录内包含源码文件（.{ext}）"),
-            };
+            return non_app_result(
+                NonAppCategory::SourceAndGitRepos,
+                74,
+                format!("目录内包含源码文件（.{ext}）"),
+            );
         }
     }
 
@@ -295,11 +330,26 @@ pub fn classify_non_app_unit(unit: &FileUnit, rules: &UserRules) -> FileOwnershi
         None => "无扩展名文件或混合目录，可在右侧手动指定归属".to_string(),
     };
 
-    FileOwnership::NonApp {
-        category: NonAppCategory::Uncategorized,
-        confidence: 50,
-        reason,
+    non_app_result(NonAppCategory::Uncategorized, 50, reason)
+}
+
+fn lookup_path_non_app_override(unit_key: &str, rules: &UserRules) -> Option<(NonAppCategory, bool)> {
+    if let Some(&cat) = rules.path_non_app_overrides.get(unit_key) {
+        return Some((cat, false));
     }
+    let mut best_len = 0usize;
+    let mut best_cat = None;
+    for (rule_path, &cat) in &rules.path_non_app_overrides {
+        let rk = normalize_path_key(rule_path);
+        if unit_key.starts_with(&rk)
+            && unit_key.as_bytes().get(rk.len()) == Some(&b'\\')
+            && rk.len() > best_len
+        {
+            best_len = rk.len();
+            best_cat = Some(cat);
+        }
+    }
+    best_cat.map(|c| (c, true))
 }
 
 fn is_known_system_unit(unit: &FileUnit, lower_name: &str) -> bool {

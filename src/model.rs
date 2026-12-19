@@ -391,6 +391,9 @@ pub enum FileOwnership {
         category: NonAppCategory,
         confidence: u8,
         reason: String,
+        /// 关联默认打开软件（仅作为辅助标注，绝不将个人作品体积计入该软件本体占用）
+        #[serde(default)]
+        associated_app: Option<String>,
     },
 }
 
@@ -640,6 +643,15 @@ pub struct ScanReport {
     pub total_non_app_units: usize,
     pub total_git_repos: usize,
     pub scanned_roots: Vec<String>,
+    /// 全盘双向交汇归属图（按勾选盘符各持有一棵紧凑树与压缩决策池）
+    #[serde(skip)]
+    pub volume_graphs: Vec<crate::classifier::convergence::VolumeAttributionGraph>,
+    /// 各卷全盘字节守恒摘要（可序列化留档）
+    #[serde(default)]
+    pub volume_conservations: Vec<crate::classifier::convergence::VolumeConservationSummary>,
+    /// 保留权威锚点库与后缀打开方式表，用于规则变更后零读盘原地重算
+    #[serde(skip)]
+    pub authority_anchors: crate::scanner::anchors::AuthorityAnchorSet,
 }
 
 impl ScanReport {

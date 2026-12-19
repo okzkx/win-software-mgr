@@ -20,7 +20,12 @@ use std::time::Instant;
 use chrono::Local;
 
 use crate::classifier;
+use crate::classifier::convergence::{VolumeAttributionGraph, converge_volume_tree};
 use crate::format::{normalize_path_key, normalize_path_ref, slugify_id, tokenize_identifier};
+use crate::fs_tree::{
+    ScanProgressTracker, ScanStage, WalkOptions, default_cache_dir, is_volume_root_path,
+    scan_root_smart_with_progress,
+};
 use crate::model::{
     AppRecord, AttributionRole, FileUnit, FunctionCategory, InstallSource, ScanReport,
     ScanRootKind, ScanScopeConfig, UserRules,
@@ -45,7 +50,20 @@ use crate::scanner::windows_registry::{
 
 /// 执行一次端到端的 Windows 应用发现、文件扫描、功能分类与归属计算
 pub fn run_full_scan(config: &ScanScopeConfig, rules: &UserRules) -> ScanReport {
+    run_full_scan_with_progress(config, rules, None)
+}
+
+/// 带实时进度回调的完整扫描入口（含阶段 1 权威锚点、阶段 2 全盘紧凑索引、阶段 3 双向交汇）
+pub fn run_full_scan_with_progress(
+    config: &ScanScopeConfig,
+    rules: &UserRules,
+    progress: Option<&ScanProgressTracker>,
+) -> ScanReport {
     let start = Instant::now();
+
+    if let Some(p) = progress {
+        p.set_stage(ScanStage::DiscoveringAnchors, "注册表 / 商店 / MSI / 服务 / 游戏平台");
+    }
 
     let raw_registry_apps = scan_uninstall_registry();
     let app_paths = scan_app_paths();
@@ -73,6 +91,10 @@ pub fn run_full_scan(config: &ScanScopeConfig, rules: &UserRules) -> ScanReport 
         },
         &mut anchors,
     );
+
+    if let Some(p) = progress {
+        p.set_stage(ScanStage::IndexingVolumes, "常规应用与系统目录单元");
+    }
 
     // 收集所有已发现应用的有效安装目录以及 Steam common 根目录作为嵌套排除边界（避免启动器重复累加内部游戏大小）
     let mut known_app_install_keys: HashSet<String> = apps
@@ -123,10 +145,65 @@ pub fn run_full_scan(config: &ScanScopeConfig, rules: &UserRules) -> ScanReport 
 
     promote_portable_and_git_apps(&file_units, &mut apps);
 
-    classifier::classify_and_attribute(&mut apps, &mut file_units, &shortcuts, rules);
+    // 扫描用户勾选的全盘盘符紧凑目录树（使用本地二进制缓存 + 极速通道自动降级）
+    let cache_dir_buf = if config.enable_index_cache {
+        Some(default_cache_dir())
+    } else {
+        None
+    };
+    let mut raw_trees = Vec::new();
+    for drive in &config.full_scan_drives {
+        let drive_path = PathBuf::from(drive);
+        if !drive_path.exists() {
+            continue;
+        }
+        let opts = if is_volume_root_path(drive) {
+            WalkOptions::for_volume().with_exclusions(config.excluded_paths.iter().map(String::as_str))
+        } else {
+            WalkOptions::default().with_exclusions(config.excluded_paths.iter().map(String::as_str))
+        };
+        let tree = scan_root_smart_with_progress(
+            &drive_path,
+            &opts,
+            cache_dir_buf.as_deref(),
+            config.prefer_fast_channel,
+            progress,
+        );
+        raw_trees.push(tree);
+    }
+
+    if let Some(p) = progress {
+        p.set_stage(ScanStage::ConvergingOwnership, "执行双向交汇与全盘字节守恒校验");
+    }
+
+    // 先完成一次常规 FileUnit 分类归属，再对勾选盘符执行全盘三步双向交汇
+    classifier::classify_and_attribute_with_anchors(
+        &mut apps,
+        &mut file_units,
+        &shortcuts,
+        &anchors,
+        rules,
+    );
+
+    let mut volume_graphs: Vec<VolumeAttributionGraph> = Vec::with_capacity(raw_trees.len());
+    for tree in raw_trees {
+        let graph = converge_volume_tree(tree, &mut apps, &anchors, rules);
+        volume_graphs.push(graph);
+    }
 
     let duration_ms = start.elapsed().as_millis() as u64;
-    assemble_report(apps, file_units, scanned_root_labels, duration_ms)
+    if let Some(p) = progress {
+        p.set_stage(ScanStage::Completed, format!("耗时 {duration_ms} ms"));
+    }
+
+    assemble_report_full(
+        apps,
+        file_units,
+        scanned_root_labels,
+        duration_ms,
+        volume_graphs,
+        anchors,
+    )
 }
 
 /// 使用给定的模拟数据或预扫描数据构建报告（便于单元/集成测试与规则变更后快速重算）
@@ -140,6 +217,29 @@ pub fn recompute_report(
 ) -> ScanReport {
     classifier::classify_and_attribute(&mut apps, &mut file_units, shortcuts, rules);
     assemble_report(apps, file_units, scanned_roots, duration_ms)
+}
+
+/// 规则变更后的零读盘原地重算：同时重算传统 FileUnit 视图与全部已加载全盘目录树归属图
+pub fn recompute_report_full(old: ScanReport, rules: &UserRules) -> ScanReport {
+    let mut apps = old.apps;
+    let mut file_units = old.file_units;
+    let anchors = old.authority_anchors;
+    classifier::classify_and_attribute_with_anchors(&mut apps, &mut file_units, &[], &anchors, rules);
+
+    let mut volume_graphs = Vec::with_capacity(old.volume_graphs.len());
+    for old_graph in old.volume_graphs {
+        let new_graph = converge_volume_tree(old_graph.tree, &mut apps, &anchors, rules);
+        volume_graphs.push(new_graph);
+    }
+
+    assemble_report_full(
+        apps,
+        file_units,
+        old.scanned_roots,
+        old.duration_ms,
+        volume_graphs,
+        anchors,
+    )
 }
 
 fn collect_standard_shortcuts(config: &ScanScopeConfig) -> Vec<ResolvedShortcut> {
@@ -932,10 +1032,28 @@ fn is_generic_stopword(token: &str) -> bool {
 }
 
 fn assemble_report(
+    apps: Vec<AppRecord>,
+    file_units: Vec<FileUnit>,
+    scanned_roots: Vec<String>,
+    duration_ms: u64,
+) -> ScanReport {
+    assemble_report_full(
+        apps,
+        file_units,
+        scanned_roots,
+        duration_ms,
+        Vec::new(),
+        AuthorityAnchorSet::default(),
+    )
+}
+
+fn assemble_report_full(
     mut apps: Vec<AppRecord>,
     mut file_units: Vec<FileUnit>,
     scanned_roots: Vec<String>,
     duration_ms: u64,
+    volume_graphs: Vec<VolumeAttributionGraph>,
+    authority_anchors: AuthorityAnchorSet,
 ) -> ScanReport {
     use crate::model::{
         FileOwnership, FunctionBucketSummary, NonAppBucketSummary, NonAppCategory,
@@ -1043,6 +1161,11 @@ fn assemble_report(
             .then_with(|| b.unit_count.cmp(&a.unit_count))
     });
 
+    let volume_conservations = volume_graphs
+        .iter()
+        .map(|g| g.conservation.clone())
+        .collect();
+
     ScanReport {
         scanned_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         duration_ms,
@@ -1057,5 +1180,8 @@ fn assemble_report(
         total_non_app_units,
         total_git_repos,
         scanned_roots,
+        volume_graphs,
+        volume_conservations,
+        authority_anchors,
     }
 }

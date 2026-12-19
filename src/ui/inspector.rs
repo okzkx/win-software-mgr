@@ -543,10 +543,14 @@ fn render_unit_inspector(
             category,
             confidence,
             reason,
+            associated_app,
         } => (
             category.accent_hex(),
             format!("非应用分类：{}", category.label()),
-            format!("置信度 {}% · {}", confidence, reason),
+            match associated_app {
+                Some(open_app) => format!("置信度 {}% · {} · 常用打开：{}", confidence, reason, open_app),
+                None => format!("置信度 {}% · {}", confidence, reason),
+            },
             category.cleanability_hint().to_string(),
             None,
         ),
