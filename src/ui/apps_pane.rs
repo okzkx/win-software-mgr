@@ -157,6 +157,11 @@ pub fn render_apps_pane(
                         .is_some_and(|id| id == app.id);
                     let app_id_click = app.id.clone();
                     let ratio = app.display_bytes() as f32 / max_bytes as f32;
+                    let missing_install_dir = app.attributed_bytes == 0
+                        && app
+                            .install_location
+                            .as_deref()
+                            .is_some_and(|loc| !std::path::Path::new(loc).exists());
                     let sub_path = app
                         .install_location
                         .as_deref()
@@ -249,6 +254,12 @@ pub fn render_apps_pane(
                                                         el.child(badge_pill(
                                                             "已手动归类",
                                                             theme::ACCENT_EMERALD,
+                                                        ))
+                                                    })
+                                                    .when(missing_install_dir, |el| {
+                                                        el.child(badge_pill(
+                                                            "目录已失效",
+                                                            theme::ACCENT_ROSE,
                                                         ))
                                                     }),
                                             )

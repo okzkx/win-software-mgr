@@ -116,6 +116,20 @@ fn run_cli_summary(verbose: bool) {
         {
             println!("  {} | {} | {}", a.name, format_bytes(a.display_bytes()), a.function_reason);
         }
+        println!("\n--- 调试：游戏与平台（按空间降序） ---");
+        for a in report
+            .apps
+            .iter()
+            .filter(|a| a.function_category == FunctionCategory::Gaming)
+        {
+            println!(
+                "  {} | {} | {} 单元 | {:?}",
+                a.name,
+                format_bytes(a.display_bytes()),
+                a.attributed_unit_ids.len(),
+                a.install_location
+            );
+        }
         println!("\n--- 调试：其他应用 ---");
         for a in report
             .apps
