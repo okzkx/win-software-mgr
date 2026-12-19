@@ -1,7 +1,11 @@
 //! 扫描总控模块：聚合注册表、快捷方式、包管理器、便携目录与文件系统单元，再交给分类归属引擎。
 
+pub mod anchors;
+pub mod appx;
 pub mod filesystem;
+pub mod msi;
 pub mod portable_git;
+pub mod services_startup;
 pub mod shortcut_pe;
 pub mod steam;
 pub mod windows_registry;
@@ -15,15 +19,19 @@ use chrono::Local;
 use crate::classifier;
 use crate::format::{normalize_path_key, normalize_path_ref, slugify_id, tokenize_identifier};
 use crate::model::{
-    AppRecord, FileUnit, FunctionCategory, InstallSource, ScanReport, ScanRootKind,
-    ScanScopeConfig, UserRules,
+    AppRecord, AttributionRole, FileUnit, FunctionCategory, InstallSource, ScanReport,
+    ScanRootKind, ScanScopeConfig, UserRules,
 };
+use crate::scanner::anchors::{AuthorityAnchor, AuthorityAnchorSet, AuthorityAnchorSource};
+use crate::scanner::appx::{AppxPackageRecord, discover_appx_packages};
+use crate::scanner::msi::{apply_msi_anchors, discover_msi_anchors};
 use crate::scanner::filesystem::{
     build_scan_roots, scan_additional_install_dirs, scan_file_units_with_exclusions,
 };
 use crate::scanner::portable_git::{
     discover_package_manager_apps, find_primary_executable, looks_like_installer_filename,
 };
+use crate::scanner::services_startup::{ServiceOrStartupEntry, discover_services_and_startup};
 use crate::scanner::shortcut_pe::{ResolvedShortcut, scan_shortcuts_in_dirs};
 use crate::scanner::steam::{SteamAppManifest, discover_steam_manifests};
 use crate::scanner::windows_registry::{
@@ -39,13 +47,23 @@ pub fn run_full_scan(config: &ScanScopeConfig, rules: &UserRules) -> ScanReport 
     let shortcuts = collect_standard_shortcuts(config);
     let pkg_apps = discover_package_manager_apps();
     let steam_manifests = discover_steam_manifests();
+    let appx_packages = discover_appx_packages();
+    let msi_result = discover_msi_anchors();
+    let services_startup = discover_services_and_startup();
+    let mut anchors = AuthorityAnchorSet::default();
+    apply_msi_anchors(&msi_result, &mut anchors);
 
     let mut apps = build_canonical_apps(
-        raw_registry_apps,
-        &app_paths,
-        &shortcuts,
-        pkg_apps,
-        &steam_manifests,
+        DiscoveryInputs {
+            raw_registry_apps,
+            app_paths: &app_paths,
+            shortcuts: &shortcuts,
+            pkg_apps,
+            steam_manifests: &steam_manifests,
+            appx_packages: &appx_packages,
+            services_startup: &services_startup,
+        },
+        &mut anchors,
     );
 
     // 收集所有已发现应用的有效安装目录以及 Steam common 根目录作为嵌套排除边界（避免启动器重复累加内部游戏大小）
@@ -146,13 +164,29 @@ fn collect_standard_shortcuts(config: &ScanScopeConfig) -> Vec<ResolvedShortcut>
     scan_shortcuts_in_dirs(&dirs_to_scan)
 }
 
-fn build_canonical_apps(
+struct DiscoveryInputs<'a> {
     raw_registry_apps: Vec<windows_registry::RawRegistryApp>,
-    app_paths: &AppPathsMap,
-    shortcuts: &[ResolvedShortcut],
+    app_paths: &'a AppPathsMap,
+    shortcuts: &'a [ResolvedShortcut],
     pkg_apps: Vec<portable_git::PackageManagerApp>,
-    steam_manifests: &HashMap<String, SteamAppManifest>,
+    steam_manifests: &'a HashMap<String, SteamAppManifest>,
+    appx_packages: &'a [AppxPackageRecord],
+    services_startup: &'a [ServiceOrStartupEntry],
+}
+
+fn build_canonical_apps(
+    inputs: DiscoveryInputs<'_>,
+    anchors: &mut AuthorityAnchorSet,
 ) -> Vec<AppRecord> {
+    let DiscoveryInputs {
+        raw_registry_apps,
+        app_paths,
+        shortcuts,
+        pkg_apps,
+        steam_manifests,
+        appx_packages,
+        services_startup,
+    } = inputs;
     let mut by_key: HashMap<String, AppRecord> = HashMap::new();
     let mut matched_steam_appids: HashSet<String> = HashSet::new();
 
@@ -318,6 +352,125 @@ fn build_canonical_apps(
             shortcuts: Vec::new(),
             identity_tokens: Vec::new(),
             git_info: None,
+        });
+    }
+
+    // 合并微软商店 AppX/MSIX 应用，并登记安装目录与 AppData\Local\Packages 沙箱锚点
+    for pkg in appx_packages {
+        if pkg.is_framework {
+            continue;
+        }
+        // 只收录有有效沙箱目录或非微软纯系统壳组件的应用，保持清册清爽准确
+        if pkg.sandbox_dir.is_none()
+            && pkg.package_name.starts_with("Microsoft.Windows.")
+        {
+            continue;
+        }
+        let id = format!("appx-{}", slugify_id(&pkg.package_name));
+        let entry = by_key.entry(id.clone()).or_insert_with(|| AppRecord {
+            id: id.clone(),
+            name: pkg.display_name.clone(),
+            version: pkg.version.clone(),
+            publisher: pkg.publisher.clone(),
+            install_source: InstallSource::StorePackage,
+            function_category: FunctionCategory::OtherApps,
+            function_overridden: false,
+            function_reason: String::new(),
+            install_location: pkg
+                .install_location
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            executable_path: None,
+            uninstall_command: None,
+            install_date: None,
+            estimated_registry_bytes: None,
+            attributed_bytes: 0,
+            attributed_file_count: 0,
+            attributed_unit_ids: Vec::new(),
+            role_bytes: Default::default(),
+            shortcuts: Vec::new(),
+            identity_tokens: Vec::new(),
+            git_info: None,
+        });
+        // 将 PackageFamilyName 写入身份令牌，方便直接匹配 Packages 沙箱目录
+        let family_low = pkg.package_family_name.to_ascii_lowercase();
+        if !entry.identity_tokens.contains(&family_low) {
+            entry.identity_tokens.push(family_low);
+        }
+        if let Some(install_dir) = &pkg.install_location {
+            anchors.insert_anchor(AuthorityAnchor {
+                path_key: install_dir.to_string_lossy().into_owned(),
+                app_id_hint: entry.id.clone(),
+                app_name: entry.name.clone(),
+                source: AuthorityAnchorSource::StorePackageInstall,
+                role: AttributionRole::InstallFiles,
+                confidence: 98,
+                detail: format!("AppX 包 {} 安装目录", pkg.package_family_name),
+            });
+        }
+        if let Some(sandbox) = &pkg.sandbox_dir {
+            anchors.insert_anchor(AuthorityAnchor {
+                path_key: sandbox.to_string_lossy().into_owned(),
+                app_id_hint: entry.id.clone(),
+                app_name: entry.name.clone(),
+                source: AuthorityAnchorSource::StorePackageSandbox,
+                role: AttributionRole::UserData,
+                confidence: 98,
+                detail: format!("AppX 沙箱目录 {}", pkg.package_family_name),
+            });
+        }
+    }
+
+    // 合并第三方 Windows 服务、计划任务与开机自启发现（已存在同目录应用则仅挂接锚点不重复建条）
+    for svc in services_startup {
+        let dir_key = normalize_path_ref(&svc.install_dir);
+        if !is_safe_app_install_dir(&dir_key) {
+            continue;
+        }
+        let existing_match = by_key.values().find(|app| {
+            app.install_location
+                .as_deref()
+                .is_some_and(|loc| {
+                    let lk = normalize_path_key(loc);
+                    dir_key == lk || dir_key.starts_with(&format!(r"{lk}\"))
+                })
+        });
+        let (target_id, target_name) = if let Some(app) = existing_match {
+            (app.id.clone(), app.name.clone())
+        } else {
+            let id = format!("svc-{}", slugify_id(&svc.name));
+            let entry = by_key.entry(id.clone()).or_insert_with(|| AppRecord {
+                id: id.clone(),
+                name: svc.name.clone(),
+                version: None,
+                publisher: None,
+                install_source: InstallSource::RegistrySystem,
+                function_category: FunctionCategory::OtherApps,
+                function_overridden: false,
+                function_reason: String::new(),
+                install_location: Some(svc.install_dir.to_string_lossy().into_owned()),
+                executable_path: Some(svc.executable_path.to_string_lossy().into_owned()),
+                uninstall_command: None,
+                install_date: None,
+                estimated_registry_bytes: None,
+                attributed_bytes: 0,
+                attributed_file_count: 0,
+                attributed_unit_ids: Vec::new(),
+                role_bytes: Default::default(),
+                shortcuts: Vec::new(),
+                identity_tokens: Vec::new(),
+                git_info: None,
+            });
+            (entry.id.clone(), entry.name.clone())
+        };
+        anchors.insert_anchor(AuthorityAnchor {
+            path_key: dir_key,
+            app_id_hint: target_id,
+            app_name: target_name,
+            source: AuthorityAnchorSource::WindowsServiceOrStartup,
+            role: AttributionRole::InstallFiles,
+            confidence: 92,
+            detail: format!("{}（{}）", svc.kind.label(), svc.name),
         });
     }
 
