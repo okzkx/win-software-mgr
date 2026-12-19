@@ -4,6 +4,7 @@ pub mod protocol;
 pub mod server;
 pub mod session;
 pub mod tools_catalog;
+pub mod tools_organize;
 pub mod tools_readonly;
 
 use std::io::{self, BufReader};
@@ -650,5 +651,142 @@ mod tests {
         let saved_rules = store.load_rules();
         assert!(saved_rules.app_function_overrides.contains_key("vs-code"));
         assert!(saved_rules.container_directories.contains(&r"d:\softwares".to_string()));
+    }
+
+    #[test]
+    fn organize_two_phase_plan_execute_guard_and_undo_work_in_sandbox() {
+        let tmp = TempDir::new().unwrap();
+        let catalog_dir = tmp.path().join("catalog");
+        let cache_dir = tmp.path().join("cache");
+        let sandbox = tmp.path().join("Downloads");
+        let archive = tmp.path().join("Archive");
+        std::fs::create_dir_all(&sandbox).unwrap();
+        std::fs::create_dir_all(&archive).unwrap();
+
+        // 准备沙箱文件、子目录与一个已存在的同名目标文件
+        let f_setup = sandbox.join("old_tool_setup.exe");
+        let d_assets = sandbox.join("LooseAssets");
+        let f_conflict = sandbox.join("exists.txt");
+        let dst_conflict = archive.join("exists.txt");
+        std::fs::create_dir_all(&d_assets).unwrap();
+        std::fs::write(&f_setup, b"installer-payload").unwrap();
+        std::fs::write(d_assets.join("readme.md"), b"hello assets").unwrap();
+        std::fs::write(&f_conflict, b"new-content").unwrap();
+        std::fs::write(&dst_conflict, b"keep-existing").unwrap();
+
+        let mut server = McpServer::new(McpSession::new_with_dirs(catalog_dir.clone(), cache_dir));
+
+        // 1. 未经预览直接执行必须被拒
+        let no_plan = call_tool(
+            &mut server,
+            "winatlas_execute_organize",
+            json!({ "plan_id": "fake-id", "digest": "0000", "user_confirmed": true }),
+        );
+        assert_eq!(no_plan["isError"], true);
+        assert_eq!(no_plan["structuredContent"]["code"], "PLAN_NOT_FOUND");
+
+        // 2. 生成混合预览计划（含合法文件、合法目录、同名冲突文件、系统禁区路径）
+        let plan_res = call_tool(
+            &mut server,
+            "winatlas_plan_organize",
+            json!({
+                "items": [
+                    {
+                        "source_path": f_setup.to_string_lossy(),
+                        "destination_dir": archive.join("Installers").to_string_lossy()
+                    },
+                    {
+                        "source_path": d_assets.to_string_lossy(),
+                        "destination_dir": archive.to_string_lossy()
+                    },
+                    {
+                        "source_path": f_conflict.to_string_lossy(),
+                        "destination_dir": archive.to_string_lossy()
+                    },
+                    {
+                        "source_path": r"C:\Windows\System32\notepad.exe",
+                        "destination_dir": archive.to_string_lossy()
+                    }
+                ]
+            }),
+        );
+        assert_eq!(plan_res["isError"], false);
+        let plan_data = &plan_res["structuredContent"];
+        assert_eq!(plan_data["allowed_count"], 2);
+        assert_eq!(plan_data["blocked_count"], 2);
+        assert_eq!(plan_data["items"][2]["block_code"], "DESTINATION_EXISTS");
+        assert_eq!(plan_data["items"][3]["block_code"], "SYSTEM_PATH_PROTECTED");
+
+        // 预览阶段零改盘
+        assert!(f_setup.exists());
+        assert!(d_assets.exists());
+
+        let plan_id = plan_data["plan_id"].as_str().unwrap().to_string();
+        let digest = plan_data["digest"].as_str().unwrap().to_string();
+
+        // 3. 未确认或摘要不匹配必须拒绝执行
+        let unconfirmed = call_tool(
+            &mut server,
+            "winatlas_execute_organize",
+            json!({ "plan_id": plan_id, "digest": digest, "user_confirmed": false }),
+        );
+        assert_eq!(unconfirmed["isError"], true);
+        assert_eq!(unconfirmed["structuredContent"]["code"], "USER_CONFIRMATION_REQUIRED");
+
+        let bad_digest = call_tool(
+            &mut server,
+            "winatlas_execute_organize",
+            json!({ "plan_id": plan_id, "digest": "tampered", "user_confirmed": true }),
+        );
+        assert_eq!(bad_digest["isError"], true);
+        assert_eq!(bad_digest["structuredContent"]["code"], "PLAN_DIGEST_MISMATCH");
+
+        // 4. 正确确认执行
+        let exec_res = call_tool(
+            &mut server,
+            "winatlas_execute_organize",
+            json!({ "plan_id": plan_id, "digest": digest, "user_confirmed": true }),
+        );
+        assert_eq!(exec_res["isError"], false);
+        assert_eq!(exec_res["structuredContent"]["succeeded_count"], 2);
+        assert_eq!(exec_res["structuredContent"]["skipped_count"], 2);
+        assert_eq!(exec_res["structuredContent"]["failed_count"], 0);
+
+        let moved_setup = archive.join("Installers").join("old_tool_setup.exe");
+        let moved_assets = archive.join("LooseAssets");
+        assert!(!f_setup.exists());
+        assert!(moved_setup.is_file());
+        assert!(!d_assets.exists());
+        assert!(moved_assets.join("readme.md").is_file());
+        // 同名冲突目标完好未被覆盖
+        assert_eq!(std::fs::read(&dst_conflict).unwrap(), b"keep-existing");
+        assert!(f_conflict.exists());
+
+        // 一次性计划不可重放
+        let replay = call_tool(
+            &mut server,
+            "winatlas_execute_organize",
+            json!({ "plan_id": plan_id, "digest": digest, "user_confirmed": true }),
+        );
+        assert_eq!(replay["isError"], true);
+        assert_eq!(replay["structuredContent"]["code"], "PLAN_NOT_FOUND");
+
+        // 5. 一键撤销搬回原路径
+        let undo_res = call_tool(
+            &mut server,
+            "winatlas_undo_organize",
+            json!({ "batch_id": plan_id }),
+        );
+        assert_eq!(undo_res["isError"], false);
+        assert_eq!(undo_res["structuredContent"]["succeeded_count"], 2);
+        assert!(f_setup.is_file());
+        assert_eq!(std::fs::read(&f_setup).unwrap(), b"installer-payload");
+        assert!(d_assets.join("readme.md").is_file());
+        assert!(!moved_setup.exists());
+        assert!(!moved_assets.exists());
+
+        // 校验审计日志同时记录了归档与撤销
+        let records = server.session().audit_log_store().read_by_batch(&plan_id);
+        assert_eq!(records.len(), 4);
     }
 }

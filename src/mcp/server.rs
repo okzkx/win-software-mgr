@@ -10,6 +10,7 @@ use crate::mcp::protocol::{
 };
 use crate::mcp::session::McpSession;
 use crate::mcp::tools_catalog::{catalog_tool_definitions, dispatch_catalog_tool};
+use crate::mcp::tools_organize::{dispatch_organize_tool, organize_tool_definitions};
 use crate::mcp::tools_readonly::{dispatch_readonly_tool, readonly_tool_definitions};
 
 /// MCP 服务器实例（持有会话状态与工具路由，可绑定真实 stdio 或内存缓冲进行测试）
@@ -42,6 +43,7 @@ impl McpServer {
     pub fn list_tools(&self) -> Vec<ToolDefinition> {
         let mut tools = readonly_tool_definitions();
         tools.extend(catalog_tool_definitions());
+        tools.extend(organize_tool_definitions());
         tools
     }
 
@@ -201,6 +203,9 @@ impl McpServer {
         if let Some(res) = dispatch_readonly_tool(&mut self.session, name, args) {
             return Some(res);
         }
-        dispatch_catalog_tool(&mut self.session, name, args)
+        if let Some(res) = dispatch_catalog_tool(&mut self.session, name, args) {
+            return Some(res);
+        }
+        dispatch_organize_tool(&mut self.session, name, args)
     }
 }
