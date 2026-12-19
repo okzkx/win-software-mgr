@@ -3,6 +3,7 @@
 pub mod app_view;
 pub mod apps_pane;
 pub mod attribution_bar;
+pub mod disk_tree_pane;
 pub mod files_pane;
 pub mod git_pane;
 pub mod inspector;
@@ -108,6 +109,7 @@ pub enum ActiveView {
     AppsByFunction,
     NonAppFiles,
     AllFileUnits,
+    DiskTree,
     GitAndScope,
 }
 
@@ -118,6 +120,7 @@ impl ActiveView {
             "apps" | "apps_by_function" => Self::AppsByFunction,
             "non_app" | "non-app" | "nonapp" => Self::NonAppFiles,
             "files" | "all_files" => Self::AllFileUnits,
+            "tree" | "disk_tree" | "disk-tree" => Self::DiskTree,
             "git" | "scope" | "snapshots" => Self::GitAndScope,
             _ => Self::Overview,
         }
@@ -129,4 +132,8 @@ impl ActiveView {
 pub enum SelectedTarget {
     App(String),
     FileUnit(String),
+    TreeNode {
+        volume_idx: usize,
+        node_id: crate::fs_tree::NodeId,
+    },
 }

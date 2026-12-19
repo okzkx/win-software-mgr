@@ -2,9 +2,11 @@
 
 use gpui::{AnyElement, Context, div, prelude::*, px, rgb};
 
+use crate::classifier::convergence::{AttributionDecision, VolumeAttributionGraph};
 use crate::format::{
     format_bytes, format_count, format_timestamp, normalize_path_key, tokenize_identifier,
 };
+use crate::fs_tree::NodeId;
 use crate::model::{
     AppRecord, FileOwnership, FileUnit, FunctionCategory, NonAppCategory, ScanReport, UserRules,
 };
@@ -41,6 +43,16 @@ pub fn render_inspector(
                 render_unit_inspector(unit, report, rules, cx)
             } else {
                 empty_inspector("未找到对应文件单元", "请重新选择列表中的文件或目录单元。")
+            }
+        }
+        SelectedTarget::TreeNode {
+            volume_idx,
+            node_id,
+        } => {
+            if let Some(vg) = report.volume_graphs.get(*volume_idx) {
+                render_tree_node_inspector(vg, *node_id, report, rules, cx)
+            } else {
+                empty_inspector("未找到对应目录树节点", "请先勾选盘符或在左侧目录树重新选择。")
             }
         }
     }
@@ -180,7 +192,7 @@ fn render_app_inspector(
             .flex()
             .flex_wrap()
             .gap(px(6.0))
-            .when_some(open_path, |el, path| {
+            .when_some(open_path.clone(), |el, path| {
                 el.child(
                     div()
                         .id("insp-open-app-dir")
@@ -196,6 +208,26 @@ fn render_app_inspector(
                             this.reveal_path(&path, cx);
                         }))
                         .child("打开安装目录"),
+                )
+            })
+            .when_some(open_path, |el, path| {
+                el.child(
+                    div()
+                        .id("insp-locate-in-tree")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(theme::BG_CARD))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_STRONG))
+                        .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme::ACCENT_CERULEAN))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.locate_path_in_disk_tree(&path, cx);
+                        }))
+                        .child("目录树定位"),
                 )
             })
             .when_some(launch_exe, |el, exe| {
@@ -647,6 +679,25 @@ fn render_unit_inspector(
                     }))
                     .child("在资源管理器中定位"),
             )
+            .child({
+                let path_for_tree = unit.path.clone();
+                div()
+                    .id("insp-locate-unit-tree")
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(theme::BG_CARD))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_STRONG))
+                    .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme::ACCENT_CERULEAN))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.locate_path_in_disk_tree(&path_for_tree, cx);
+                    }))
+                    .child("目录树定位")
+            })
             .when_some(linked_app_id, |el, app_id| {
                 el.child(
                     div()
@@ -944,6 +995,395 @@ fn render_unit_inspector(
         .overflow_y_scroll()
         .child(content)
         .into_any_element()
+}
+
+fn render_tree_node_inspector(
+    graph: &VolumeAttributionGraph,
+    node_id: NodeId,
+    report: &ScanReport,
+    rules: &UserRules,
+    cx: &mut Context<WinAtlasApp>,
+) -> AnyElement {
+    let Some(node) = graph.tree.node(node_id) else {
+        return empty_inspector("节点不存在", "请重新选择目录树节点。");
+    };
+    let name = graph.tree.node_name(node_id).to_string();
+    let full_path = graph.tree.full_path(node_id);
+    let norm_path = normalize_path_key(&full_path);
+    let is_dir = node.is_dir();
+    let is_container_marked = rules
+        .container_directories
+        .iter()
+        .any(|p| normalize_path_key(p) == norm_path);
+    let has_path_override = rules.path_app_overrides.contains_key(&norm_path)
+        || rules.path_non_app_overrides.contains_key(&norm_path);
+
+    let dec = graph.decision_of(node_id);
+    let (badge_hex, owner_title, jump_app_id) = match dec {
+        Some(AttributionDecision::Attributed {
+            app_id,
+            app_name,
+            function_category,
+            role,
+            ..
+        }) => (
+            function_category.accent_hex(),
+            format!("{app_name} · {}", role.label()),
+            Some(app_id.clone()),
+        ),
+        Some(AttributionDecision::NonApp { category, .. }) => (
+            category.accent_hex(),
+            format!("非应用 · {}", category.label()),
+            None,
+        ),
+        Some(AttributionDecision::AccessDenied { .. }) => {
+            (0x78716C, "系统无权限保护区".to_string(), None)
+        }
+        None => (0x78716C, "未判定".to_string(), None),
+    };
+
+    let evidence_chain = graph.explain_node_chain(node_id);
+    let candidate_apps = pick_candidate_apps_for_name(&name, &report.apps);
+
+    let path_for_reveal = full_path.clone();
+    let path_for_container = full_path.clone();
+    let path_for_reset = full_path.clone();
+
+    let mut content = div()
+        .w_full()
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0));
+
+    // 标题与状态徽章
+    content = content.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(color_dot(badge_hex, 10.0))
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .truncate()
+                            .child(name),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(5.0))
+                    .child(badge_pill(owner_title, badge_hex))
+                    .child(badge_pill(if is_dir { "目录" } else { "单文件" }, 0x64748B))
+                    .when_some(graph.boundary_of(node_id), |el, bk| {
+                        el.child(badge_pill(bk.label(), theme::ACCENT_AMBER))
+                    })
+                    .when_some(graph.fingerprint_of(node_id), |el, fp| {
+                        el.child(badge_pill(fp.label(), theme::ACCENT_CERULEAN))
+                    }),
+            )
+            .child(
+                div()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child(full_path.clone()),
+            ),
+    );
+
+    // 快捷操作：打开资源管理器、查看所属应用、标为多应用容器、恢复自动规则
+    content = content.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .id("insp-tree-reveal")
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(theme::ACCENT_COBALT))
+                    .hover(|s| s.opacity(0.9))
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme::TEXT_ON_PRIMARY))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.reveal_path(&path_for_reveal, cx);
+                    }))
+                    .child("资源管理器定位"),
+            )
+            .when_some(jump_app_id, |el, aid| {
+                el.child(
+                    div()
+                        .id("insp-tree-jump-app")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(theme::BG_CARD))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_STRONG))
+                        .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme::ACCENT_CERULEAN))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.jump_to_app_by_id(&aid, cx);
+                        }))
+                        .child("查看所属应用"),
+                )
+            })
+            .when(is_dir, |el| {
+                el.child(
+                    div()
+                        .id("insp-tree-toggle-container")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(if is_container_marked {
+                            rgb(theme::BG_CARD_ACTIVE)
+                        } else {
+                            rgb(theme::BG_CARD)
+                        })
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_STRONG))
+                        .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_container_directory(&path_for_container, cx);
+                        }))
+                        .child(if is_container_marked {
+                            "取消容器目录标记"
+                        } else {
+                            "标为多应用容器"
+                        }),
+                )
+            })
+            .when(has_path_override, |el| {
+                el.child(
+                    div()
+                        .id("insp-tree-reset")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(theme::BG_CARD))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.clear_path_override(&path_for_reset, cx);
+                        }))
+                        .child("恢复自动归属"),
+                )
+            }),
+    );
+
+    // 体积与计数摘要
+    content = content.child(
+        div()
+            .p(px(11.0))
+            .rounded(px(7.0))
+            .bg(rgb(theme::BG_PANEL))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(if is_dir {
+                        format!(
+                            "包含 {} 文件 · {} 子目录",
+                            format_count(node.subtree_files as u64),
+                            format_count(node.subtree_dirs as u64)
+                        )
+                    } else if node.is_hardlink_deduped() {
+                        "NTFS 硬链接副本（已去重计 0 B）".to_string()
+                    } else {
+                        format!("最后修改：{}", format_timestamp(Some(node.modified_unix)))
+                    }),
+            )
+            .child(
+                div()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child(format_bytes(node.subtree_size)),
+            ),
+    );
+
+    // 完整归属证据链卡片
+    content = content.child(
+        div()
+            .p(px(11.0))
+            .rounded(px(7.0))
+            .bg(rgb(theme::BG_PANEL))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child("双向归属证据链"),
+            )
+            .children(evidence_chain.into_iter().map(|line| {
+                div()
+                    .text_size(px(11.0))
+                    .line_height(px(16.5))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(format!("• {line}"))
+            })),
+    );
+
+    // 一键手动归属到应用（子树自动继承）
+    if !candidate_apps.is_empty() {
+        let path_base = full_path.clone();
+        content = content.child(
+            div()
+                .p(px(11.0))
+                .rounded(px(7.0))
+                .bg(rgb(theme::BG_PANEL))
+                .border_1()
+                .border_color(rgb(theme::BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .child("手动归属到指定应用（整棵子树生效）"),
+                )
+                .child(div().flex().flex_wrap().gap(px(5.0)).children(
+                    candidate_apps.into_iter().enumerate().map(|(i, app)| {
+                        let p = path_base.clone();
+                        let aid = app.id.clone();
+                        let label: String = if app.name.chars().count() > 14 {
+                            format!("{}…", app.name.chars().take(13).collect::<String>())
+                        } else {
+                            app.name.clone()
+                        };
+                        div()
+                            .id(("tree-assign-app", i))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(rgb(theme::BG_CARD))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                            .cursor_pointer()
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.override_path_app(&p, &aid, cx);
+                            }))
+                            .child(label)
+                    }),
+                )),
+        );
+    }
+
+    // 一键改为非应用分类（子树自动继承）
+    {
+        let path_base = full_path.clone();
+        content = content.child(
+            div()
+                .p(px(11.0))
+                .rounded(px(7.0))
+                .bg(rgb(theme::BG_PANEL))
+                .border_1()
+                .border_color(rgb(theme::BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .child("改为非应用分类（整棵子树生效）"),
+                )
+                .child(div().flex().flex_wrap().gap(px(5.0)).children(
+                    NonAppCategory::ALL.iter().enumerate().map(|(i, &cat)| {
+                        let p = path_base.clone();
+                        div()
+                            .id(("tree-assign-nonapp", i))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(rgb(theme::BG_CARD))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                            .cursor_pointer()
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.override_path_non_app(&p, cat, cx);
+                            }))
+                            .child(cat.short_label())
+                    }),
+                )),
+        );
+    }
+
+    div()
+        .id("inspector-tree-scroll")
+        .w(px(380.0))
+        .flex_none()
+        .h_full()
+        .bg(rgb(theme::BG_SIDEBAR))
+        .border_l_1()
+        .border_color(rgb(theme::BORDER_SUBTLE))
+        .overflow_y_scroll()
+        .child(content)
+        .into_any_element()
+}
+
+fn pick_candidate_apps_for_name<'a>(name: &str, apps: &'a [AppRecord]) -> Vec<&'a AppRecord> {
+    let unit_tokens = tokenize_identifier(name);
+    let mut scored: Vec<(usize, u64, &'a AppRecord)> = apps
+        .iter()
+        .map(|app| {
+            let mut overlap = 0usize;
+            for tok in &unit_tokens {
+                if tok.len() >= 2
+                    && app
+                        .identity_tokens
+                        .iter()
+                        .any(|t| t.contains(tok) || tok.contains(t))
+                {
+                    overlap += 1;
+                }
+            }
+            (overlap, app.display_bytes(), app)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    scored.into_iter().take(8).map(|(_, _, app)| app).collect()
 }
 
 fn pick_candidate_apps_for_unit<'a>(unit: &FileUnit, apps: &'a [AppRecord]) -> Vec<&'a AppRecord> {
