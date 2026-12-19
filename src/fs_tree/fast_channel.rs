@@ -11,8 +11,9 @@ use crate::format::normalize_path_key;
 use crate::fs_tree::cache::{
     cache_path_for_root, incremental_rescan_tree, load_tree_cache, save_tree_cache,
 };
+use crate::fs_tree::progress::{ScanProgressTracker, ScanStage};
 use crate::fs_tree::tree::{FsTree, NodeId, node_flags};
-use crate::fs_tree::walker::{WalkOptions, walk_directory_to_tree};
+use crate::fs_tree::walker::{WalkOptions, walk_directory_to_tree_with_progress};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -106,18 +107,37 @@ pub fn scan_root_smart(
     cache_dir: Option<&Path>,
     prefer_fast_channel: bool,
 ) -> FsTree {
+    scan_root_smart_with_progress(root, options, cache_dir, prefer_fast_channel, None)
+}
+
+/// 带实时进度回调的智能全盘索引入口
+pub fn scan_root_smart_with_progress(
+    root: &Path,
+    options: &WalkOptions,
+    cache_dir: Option<&Path>,
+    prefer_fast_channel: bool,
+    progress: Option<&ScanProgressTracker>,
+) -> FsTree {
     // 1. 优先尝试 Everything 只读通道（仅当运行中且存在 es.exe 时）
     if prefer_fast_channel {
         let status = probe_fast_channels(None);
         if status.everything_running
             && let Some(es_path) = status.es_cli_path.as_deref()
-            && let Some(tree) = try_scan_via_everything_es(root, Path::new(es_path), options)
         {
-            if let Some(dir) = cache_dir {
-                let cache_file = cache_path_for_root(dir, &tree.root_path);
-                let _ = save_tree_cache(&cache_file, &tree);
+            if let Some(p) = progress {
+                p.set_backend(IndexBackendKind::EverythingCli.id());
+                p.set_stage(ScanStage::IndexingVolumes, root.to_string_lossy().into_owned());
             }
-            return tree;
+            if let Some(tree) = try_scan_via_everything_es(root, Path::new(es_path), options) {
+                if let Some(p) = progress {
+                    p.add_counts(tree.stats.total_files, tree.stats.total_dirs, tree.stats.total_bytes);
+                }
+                if let Some(dir) = cache_dir {
+                    let cache_file = cache_path_for_root(dir, &tree.root_path);
+                    let _ = save_tree_cache(&cache_file, &tree);
+                }
+                return tree;
+            }
         }
     }
 
@@ -125,14 +145,21 @@ pub fn scan_root_smart(
     if let Some(dir) = cache_dir {
         let cache_file = cache_path_for_root(dir, &root.to_string_lossy());
         if let Ok(Some(prev)) = load_tree_cache(&cache_file) {
+            if let Some(p) = progress {
+                p.set_backend(IndexBackendKind::IncrementalCache.id());
+                p.set_stage(ScanStage::IndexingVolumes, root.to_string_lossy().into_owned());
+            }
             let (tree, _inc_stats) = incremental_rescan_tree(root, &prev, options);
+            if let Some(p) = progress {
+                p.add_counts(tree.stats.total_files, tree.stats.total_dirs, tree.stats.total_bytes);
+            }
             let _ = save_tree_cache(&cache_file, &tree);
             return tree;
         }
     }
 
     // 3. 安全回退至 2.1 免管理员高速并发遍历，并落盘缓存供下次秒级复用
-    let tree = walk_directory_to_tree(root, options);
+    let tree = walk_directory_to_tree_with_progress(root, options, progress);
     if let Some(dir) = cache_dir {
         let cache_file = cache_path_for_root(dir, &tree.root_path);
         let _ = save_tree_cache(&cache_file, &tree);

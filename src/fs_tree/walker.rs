@@ -9,6 +9,7 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use crate::format::{normalize_path_key, normalize_path_ref};
+use crate::fs_tree::progress::{ScanProgressTracker, ScanStage};
 use crate::fs_tree::tree::{FsTree, NO_NODE, NodeId, node_flags};
 
 /// 硬链接去重模式
@@ -141,7 +142,20 @@ pub fn query_file_hardlink_info(_path: &Path) -> Option<(u32, u64, u32)> {
 
 /// 并发遍历指定根目录（或整块盘符如 `D:\`），生成紧凑全盘节点树
 pub fn walk_directory_to_tree(root: &Path, options: &WalkOptions) -> FsTree {
+    walk_directory_to_tree_with_progress(root, options, None)
+}
+
+/// 带实时进度上报的并发遍历入口（供后台线程驱动界面进度条）
+pub fn walk_directory_to_tree_with_progress(
+    root: &Path,
+    options: &WalkOptions,
+    progress: Option<&ScanProgressTracker>,
+) -> FsTree {
     let start = Instant::now();
+    if let Some(p) = progress {
+        p.set_backend("win32_parallel_walk");
+        p.set_stage(ScanStage::IndexingVolumes, root.to_string_lossy().into_owned());
+    }
     let root_modified = read_modified_unix(root);
     let mut tree = FsTree::with_capacity(root.to_string_lossy().to_string(), root_modified, 4096);
     let dedup = HardLinkDeduplicator::new();
@@ -191,6 +205,9 @@ pub fn walk_directory_to_tree(root: &Path, options: &WalkOptions) -> FsTree {
 
         if entry.is_dir {
             let child_id = tree.add_child(root_id, &entry.name, 0, entry.modified_unix, entry.flags);
+            if let Some(p) = progress {
+                p.add_counts(0, 1, 0);
+            }
             if options.max_depth.is_none_or(|d| d > 1) {
                 parallel_tasks.push((child_id, child_path, 1));
             }
@@ -203,6 +220,9 @@ pub fn walk_directory_to_tree(root: &Path, options: &WalkOptions) -> FsTree {
                 &dedup,
                 &mut local_counters,
             );
+            if let Some(p) = progress {
+                p.add_counts(1, 0, counted_size);
+            }
             tree.add_child(
                 root_id,
                 &entry.name,
@@ -241,6 +261,9 @@ pub fn walk_directory_to_tree(root: &Path, options: &WalkOptions) -> FsTree {
                                 entry.modified_unix,
                                 entry.flags,
                             );
+                            if let Some(p) = progress {
+                                p.add_counts(0, 1, 0);
+                            }
                             expanded_tasks.push((sub_id, sub_path, depth + 1));
                         } else {
                             let (counted_size, extra_flags) = account_file_size(
@@ -251,6 +274,9 @@ pub fn walk_directory_to_tree(root: &Path, options: &WalkOptions) -> FsTree {
                                 &dedup,
                                 &mut local_counters,
                             );
+                            if let Some(p) = progress {
+                                p.add_counts(1, 0, counted_size);
+                            }
                             tree.add_child(
                                 dir_id,
                                 &entry.name,
@@ -282,7 +308,15 @@ pub fn walk_directory_to_tree(root: &Path, options: &WalkOptions) -> FsTree {
                 512,
             );
             let mut counters = WalkCounters::default();
-            walk_subtree_iterative(&dir_path, start_depth, options, &dedup, &mut sub_tree, &mut counters);
+            walk_subtree_iterative(
+                &dir_path,
+                start_depth,
+                options,
+                &dedup,
+                progress,
+                &mut sub_tree,
+                &mut counters,
+            );
             (attach_id, sub_tree, counters)
         })
         .collect();
@@ -322,6 +356,7 @@ fn walk_subtree_iterative(
     start_depth: usize,
     options: &WalkOptions,
     dedup: &HardLinkDeduplicator,
+    progress: Option<&ScanProgressTracker>,
     tree: &mut FsTree,
     counters: &mut WalkCounters,
 ) {
@@ -350,6 +385,10 @@ fn walk_subtree_iterative(
             Err(DirListError::Other) => continue,
         };
 
+        let mut batch_files = 0u64;
+        let mut batch_dirs = 0u64;
+        let mut batch_bytes = 0u64;
+
         for entry in entries {
             let child_path = dir_path.join(&entry.name);
             if !options.exclude_paths.is_empty() && is_excluded(&child_path, &options.exclude_paths) {
@@ -362,6 +401,7 @@ fn walk_subtree_iterative(
 
             if entry.is_dir {
                 let child_id = tree.add_child(parent_id, &entry.name, 0, entry.modified_unix, entry.flags);
+                batch_dirs += 1;
                 if options.max_depth.is_none_or(|max_d| depth + 1 < max_d) {
                     let child_hot = parent_hot || is_hardlink_hot_name(&entry.name);
                     stack.push((child_id, child_path, depth + 1, child_hot));
@@ -375,6 +415,8 @@ fn walk_subtree_iterative(
                     dedup,
                     counters,
                 );
+                batch_files += 1;
+                batch_bytes = batch_bytes.saturating_add(counted_size);
                 tree.add_child(
                     parent_id,
                     &entry.name,
@@ -383,6 +425,12 @@ fn walk_subtree_iterative(
                     entry.flags | extra_flags,
                 );
             }
+        }
+
+        if let Some(p) = progress
+            && (batch_files > 0 || batch_dirs > 0)
+        {
+            p.add_counts(batch_files, batch_dirs, batch_bytes);
         }
     }
 }
@@ -692,7 +740,7 @@ pub fn walk_subtree_for_refresh(
 ) -> (FsTree, u64, u64, u64) {
     let mut sub = FsTree::with_capacity(dir.to_string_lossy().to_string(), read_modified_unix(dir), 256);
     let mut counters = WalkCounters::default();
-    walk_subtree_iterative(dir, 0, options, dedup, &mut sub, &mut counters);
+    walk_subtree_iterative(dir, 0, options, dedup, None, &mut sub, &mut counters);
     sub.stats.hardlink_dedup_count = counters.hardlink_dedup_count;
     sub.stats.hardlink_saved_bytes = counters.hardlink_saved_bytes;
     sub.stats.reparse_skipped_count = counters.reparse_skipped_count;

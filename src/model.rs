@@ -530,6 +530,10 @@ impl AppRecord {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// 扫描范围配置（持久化到 config.toml）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanScopeConfig {
@@ -544,6 +548,18 @@ pub struct ScanScopeConfig {
     pub max_walk_depth: usize,
     /// 单目录最多遍历的文件上限，保证首屏扫描数秒完成
     pub max_files_per_unit: usize,
+    /// 勾选进行全盘紧凑目录树索引的盘符列表（例如 `["D:\\"]`）
+    #[serde(default)]
+    pub full_scan_drives: Vec<String>,
+    /// 全盘扫描时需要排除的目录路径列表（如备份目录或临时镜像目录）
+    #[serde(default)]
+    pub excluded_paths: Vec<String>,
+    /// 是否启用本地索引缓存与增量复扫（落盘于 `%LOCALAPPDATA%\WinAtlas\cache`）
+    #[serde(default = "default_true")]
+    pub enable_index_cache: bool,
+    /// 是否优先尝试 Everything 等极速只读通道（不可用时自动无缝回退）
+    #[serde(default = "default_true")]
+    pub prefer_fast_channel: bool,
 }
 
 impl Default for ScanScopeConfig {
@@ -558,6 +574,10 @@ impl Default for ScanScopeConfig {
             custom_directories: Vec::new(),
             max_walk_depth: 10,
             max_files_per_unit: 25_000,
+            full_scan_drives: Vec::new(),
+            excluded_paths: Vec::new(),
+            enable_index_cache: true,
+            prefer_fast_channel: true,
         }
     }
 }
