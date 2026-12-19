@@ -3,6 +3,7 @@
 pub mod audit_log;
 pub mod cleanup_risk;
 pub mod organize;
+pub mod recycle_bin;
 pub mod safety;
 
 use std::path::Path;
