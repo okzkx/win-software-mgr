@@ -255,13 +255,16 @@ pub fn render_git_pane(
                         .text_size(px(12.0))
                         .text_color(rgb(theme::TEXT_SECONDARY))
                         .child(format!(
-                            "新增应用 {} 个 · 移除应用 {} 个 · 功能重分类 {} 个",
+                            "新增应用 {} · 移除应用 {} · 重分类 {} · 新增大项 {} · 残留 +{} / -{}",
                             diff.added_apps.len(),
                             diff.removed_apps.len(),
-                            diff.recategorized_apps.len()
+                            diff.recategorized_apps.len(),
+                            diff.new_large_units.len(),
+                            diff.added_orphans.len(),
+                            diff.removed_orphans.len()
                         )),
                 )
-                .children(diff.added_apps.iter().take(5).map(|a| {
+                .children(diff.added_apps.iter().take(4).map(|a| {
                     div()
                         .text_size(px(11.5))
                         .text_color(rgb(theme::ACCENT_EMERALD))
@@ -272,11 +275,45 @@ pub fn render_git_pane(
                             format_bytes(a.total_bytes)
                         ))
                 }))
-                .children(diff.removed_apps.iter().take(5).map(|a| {
+                .children(diff.removed_apps.iter().take(4).map(|a| {
                     div()
                         .text_size(px(11.5))
                         .text_color(rgb(theme::ACCENT_ROSE))
                         .child(format!("- 移除应用：{}", a.name))
+                }))
+                .children(diff.new_large_units.iter().take(4).map(|u| {
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme::ACCENT_AMBER))
+                        .truncate()
+                        .child(format!(
+                            "▲ 新增大体积占用：{} ({} · {})",
+                            u.name,
+                            format_bytes(u.size_bytes),
+                            u.owner_label
+                        ))
+                }))
+                .children(diff.added_orphans.iter().take(4).map(|u| {
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme::ACCENT_ROSE))
+                        .truncate()
+                        .child(format!(
+                            "! 新增孤立残留：{} ({})",
+                            u.name,
+                            format_bytes(u.size_bytes)
+                        ))
+                }))
+                .children(diff.removed_orphans.iter().take(4).map(|u| {
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme::ACCENT_EMERALD))
+                        .truncate()
+                        .child(format!(
+                            "✓ 已消除孤立残留：{} ({})",
+                            u.name,
+                            format_bytes(u.size_bytes)
+                        ))
                 }))
                 .into_any_element()
         });

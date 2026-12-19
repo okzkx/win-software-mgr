@@ -679,6 +679,12 @@ pub struct CatalogSnapshot {
     pub total_cleanup_candidate_bytes: u64,
     pub apps: Vec<SnapshotAppEntry>,
     pub non_app_totals: BTreeMap<NonAppCategory, u64>,
+    /// 体积前 N 的大目录/大文件摘要（兼容旧快照文件，缺省为空）
+    #[serde(default)]
+    pub top_large_units: Vec<SnapshotUnitEntry>,
+    /// 孤立软件残留清单摘要（兼容旧快照文件，缺省为空）
+    #[serde(default)]
+    pub orphan_residues: Vec<SnapshotUnitEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -689,6 +695,15 @@ pub struct SnapshotAppEntry {
     pub function_category: FunctionCategory,
     pub install_source: InstallSource,
     pub total_bytes: u64,
+}
+
+/// 快照中记录的大体积目录/文件或孤立残留条目
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotUnitEntry {
+    pub path: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub owner_label: String,
 }
 
 /// Git 提交历史条目
@@ -709,4 +724,13 @@ pub struct SnapshotDiff {
     pub attributed_bytes_delta: i64,
     pub non_app_bytes_delta: i64,
     pub cleanup_bytes_delta: i64,
+    /// 相对上次快照新增进入大体积榜单的目录或文件
+    #[serde(default)]
+    pub new_large_units: Vec<SnapshotUnitEntry>,
+    /// 相对上次快照新增的孤立软件残留
+    #[serde(default)]
+    pub added_orphans: Vec<SnapshotUnitEntry>,
+    /// 相对上次快照已消失/被归属的孤立软件残留
+    #[serde(default)]
+    pub removed_orphans: Vec<SnapshotUnitEntry>,
 }
