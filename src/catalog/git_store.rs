@@ -7,10 +7,10 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use chrono::Local;
 
-use crate::format::format_bytes;
+use crate::format::{format_bytes, normalize_path_key};
 use crate::model::{
-    CatalogSnapshot, GitCommitEntry, NonAppCategory, ScanReport, ScanScopeConfig, SnapshotAppEntry,
-    SnapshotDiff, UserRules,
+    CatalogSnapshot, FileOwnership, GitCommitEntry, NonAppCategory, ScanReport, ScanScopeConfig,
+    SnapshotAppEntry, SnapshotDiff, SnapshotUnitEntry, UserRules,
 };
 
 #[cfg(target_os = "windows")]
@@ -363,6 +363,63 @@ pub fn build_snapshot_from_report(report: &ScanReport) -> CatalogSnapshot {
         non_app_totals.insert(bucket.category, bucket.total_bytes);
     }
 
+    // 采集体积前 25 的大目录/文件与前 30 条孤立软件残留，用于跨时间大文件/残留对比
+    let mut large_candidates: Vec<SnapshotUnitEntry> = report
+        .file_units
+        .iter()
+        .filter(|u| u.size_bytes > 0)
+        .map(|u| SnapshotUnitEntry {
+            path: u.path.clone(),
+            name: u.name.clone(),
+            size_bytes: u.size_bytes,
+            owner_label: match &u.ownership {
+                FileOwnership::Attributed { app_name, role, .. } => {
+                    format!("{app_name} · {}", role.label())
+                }
+                FileOwnership::NonApp { category, .. } => {
+                    format!("非应用 · {}", category.label())
+                }
+            },
+        })
+        .collect();
+    large_candidates.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    let mut seen_large = std::collections::HashSet::new();
+    let top_large_units: Vec<SnapshotUnitEntry> = large_candidates
+        .into_iter()
+        .filter(|e| seen_large.insert(normalize_path_key(&e.path)))
+        .take(25)
+        .collect();
+
+    let mut orphan_candidates: Vec<SnapshotUnitEntry> = report
+        .file_units
+        .iter()
+        .filter(|u| {
+            matches!(
+                u.ownership,
+                FileOwnership::NonApp {
+                    category: NonAppCategory::OrphanedAppResidue,
+                    ..
+                }
+            )
+        })
+        .map(|u| SnapshotUnitEntry {
+            path: u.path.clone(),
+            name: u.name.clone(),
+            size_bytes: u.size_bytes,
+            owner_label: "孤立软件残留".to_string(),
+        })
+        .collect();
+    orphan_candidates.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    orphan_candidates.truncate(30);
+
     CatalogSnapshot {
         created_at: report.scanned_at.clone(),
         total_apps: report.apps.len(),
@@ -371,6 +428,8 @@ pub fn build_snapshot_from_report(report: &ScanReport) -> CatalogSnapshot {
         total_cleanup_candidate_bytes: report.total_cleanup_candidate_bytes,
         apps,
         non_app_totals,
+        top_large_units,
+        orphan_residues: orphan_candidates,
     }
 }
 
@@ -403,6 +462,46 @@ pub fn diff_snapshots(previous: &CatalogSnapshot, current: &CatalogSnapshot) -> 
         }
     }
 
+    let prev_large_keys: std::collections::HashSet<String> = previous
+        .top_large_units
+        .iter()
+        .map(|e| normalize_path_key(&e.path))
+        .collect();
+    let new_large_units: Vec<SnapshotUnitEntry> = if previous.top_large_units.is_empty() {
+        Vec::new()
+    } else {
+        current
+            .top_large_units
+            .iter()
+            .filter(|e| !prev_large_keys.contains(&normalize_path_key(&e.path)))
+            .cloned()
+            .collect()
+    };
+
+    let prev_orphan_keys: std::collections::HashSet<String> = previous
+        .orphan_residues
+        .iter()
+        .map(|e| normalize_path_key(&e.path))
+        .collect();
+    let curr_orphan_keys: std::collections::HashSet<String> = current
+        .orphan_residues
+        .iter()
+        .map(|e| normalize_path_key(&e.path))
+        .collect();
+
+    let added_orphans: Vec<SnapshotUnitEntry> = current
+        .orphan_residues
+        .iter()
+        .filter(|e| !prev_orphan_keys.contains(&normalize_path_key(&e.path)))
+        .cloned()
+        .collect();
+    let removed_orphans: Vec<SnapshotUnitEntry> = previous
+        .orphan_residues
+        .iter()
+        .filter(|e| !curr_orphan_keys.contains(&normalize_path_key(&e.path)))
+        .cloned()
+        .collect();
+
     SnapshotDiff {
         baseline_created_at: Some(previous.created_at.clone()),
         added_apps,
@@ -414,6 +513,9 @@ pub fn diff_snapshots(previous: &CatalogSnapshot, current: &CatalogSnapshot) -> 
             - previous.total_non_app_bytes as i64,
         cleanup_bytes_delta: current.total_cleanup_candidate_bytes as i64
             - previous.total_cleanup_candidate_bytes as i64,
+        new_large_units,
+        added_orphans,
+        removed_orphans,
     }
 }
 

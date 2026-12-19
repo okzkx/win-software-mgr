@@ -2,7 +2,8 @@
 
 use gpui::{AnyElement, Context, div, prelude::*, px, rgb};
 
-use crate::format::format_bytes;
+use crate::format::{format_bytes, format_count};
+use crate::fs_tree::{ScanProgressSnapshot, ScanStage};
 use crate::model::{FunctionCategory, NonAppCategory, ScanReport};
 use crate::ui::app_view::WinAtlasApp;
 use crate::ui::{ActiveView, color_dot, theme};
@@ -14,12 +15,133 @@ struct AttributionSegment {
     non_app_cat: Option<NonAppCategory>,
 }
 
-/// 渲染顶部交互式存储归属全景条
+/// 渲染顶部交互式存储归属全景条（扫描中实时切换为三阶段进度指示条）
 pub fn render_attribution_bar(
     report: Option<&ScanReport>,
     is_scanning: bool,
+    progress: Option<&ScanProgressSnapshot>,
     cx: &mut Context<WinAtlasApp>,
 ) -> AnyElement {
+    if is_scanning {
+        let stage = progress
+            .map(|p| p.stage)
+            .unwrap_or(ScanStage::DiscoveringAnchors);
+        let stage_idx = match stage {
+            ScanStage::DiscoveringAnchors => 0usize,
+            ScanStage::IndexingVolumes => 1,
+            ScanStage::ConvergingOwnership => 2,
+            ScanStage::Completed => 3,
+        };
+        let stage_labels = [
+            "1/3 采集权威软件锚点",
+            "2/3 全盘目录树索引",
+            "3/3 双向归属交汇",
+        ];
+        let detail_text = if let Some(p) = progress {
+            let target = if p.current_target.is_empty() {
+                stage.label().to_string()
+            } else {
+                format!("{} · {}", stage.label(), p.current_target)
+            };
+            if p.scanned_files > 0 || p.scanned_dirs > 0 {
+                format!(
+                    "{target} ｜ 已扫 {} 文件 / {} 目录（{}）· 通道 {} · {:.1}s",
+                    format_count(p.scanned_files),
+                    format_count(p.scanned_dirs),
+                    format_bytes(p.scanned_bytes),
+                    p.backend_name,
+                    p.elapsed_ms as f64 / 1000.0
+                )
+            } else {
+                format!("{target} · {:.1}s", p.elapsed_ms as f64 / 1000.0)
+            }
+        } else {
+            "正在并发扫描 Windows 注册表、商店/游戏平台锚点与磁盘文件归属...".to_string()
+        };
+
+        return div()
+            .w_full()
+            .px(px(16.0))
+            .py(px(8.0))
+            .bg(rgb(theme::BG_TOPBAR))
+            .border_b_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(7.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(theme::BG_TRACK))
+                    .overflow_hidden()
+                    .flex()
+                    .gap(px(3.0))
+                    .children(stage_labels.iter().enumerate().map(|(i, _)| {
+                        let color = if i < stage_idx {
+                            theme::ACCENT_EMERALD
+                        } else if i == stage_idx {
+                            theme::ACCENT_COBALT
+                        } else {
+                            theme::BG_TRACK
+                        };
+                        div().flex_1().h_full().bg(rgb(color))
+                    })),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(color_dot(theme::ACCENT_AMBER, 7.5))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .truncate()
+                                    .child(detail_text),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .children(stage_labels.iter().enumerate().map(|(i, label)| {
+                                let text_col = if i < stage_idx {
+                                    theme::ACCENT_EMERALD
+                                } else if i == stage_idx {
+                                    theme::ACCENT_COBALT
+                                } else {
+                                    theme::TEXT_MUTED
+                                };
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(if i == stage_idx {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .text_color(rgb(text_col))
+                                    .child(*label)
+                            })),
+                    ),
+            )
+            .into_any_element();
+    }
+
     let Some(report) = report else {
         return div()
             .w_full()
@@ -35,11 +157,7 @@ pub fn render_attribution_bar(
                 div()
                     .text_size(px(12.0))
                     .text_color(rgb(theme::TEXT_SECONDARY))
-                    .child(if is_scanning {
-                        "正在并发扫描 Windows 注册表、快捷方式、便携应用与磁盘文件归属..."
-                    } else {
-                        "准备就绪，点击右上角“重新扫描”开始盘点本机应用与文件归属"
-                    }),
+                    .child("准备就绪，点击右上角“重新扫描”开始盘点本机应用与文件归属"),
             )
             .into_any_element();
     };

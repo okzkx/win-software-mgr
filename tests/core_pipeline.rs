@@ -620,6 +620,124 @@ fn git_catalog_store_roundtrip_commit_and_diff() {
 }
 
 #[test]
+fn snapshot_backward_compat_and_large_item_orphan_diff_work() {
+    // 1. 旧版 snapshot.json（无 top_large_units 与 orphan_residues 字段）必须向后兼容反序列化
+    let legacy_json = r#"{
+        "created_at": "2026-01-01 10:00:00",
+        "total_apps": 1,
+        "total_attributed_bytes": 100000,
+        "total_non_app_bytes": 50000,
+        "total_cleanup_candidate_bytes": 20000,
+        "apps": [],
+        "non_app_totals": {}
+    }"#;
+    let legacy: win_software_mgr::model::CatalogSnapshot =
+        serde_json::from_str(legacy_json).expect("旧版快照 JSON 必须能正常反序列化");
+    assert!(legacy.top_large_units.is_empty());
+    assert!(legacy.orphan_residues.is_empty());
+
+    // 2. 新版快照对比：追踪新增大体积占用项 + 新增/消除孤立残留
+    let mut old_orphan = make_unit(
+        r"C:\Users\demo\AppData\Roaming\LegacyTool",
+        "LegacyTool",
+        true,
+        ScanRootKind::AppDataRoaming,
+        30_000_000,
+        Some("ldb"),
+    );
+    old_orphan.has_cache_or_log_signals = true;
+
+    let report_v1 = recompute_report(
+        vec![make_app(
+            "vscode",
+            "Visual Studio Code",
+            Some("Microsoft"),
+            Some(r"C:\Apps\VSCode"),
+            None,
+            InstallSource::RegistryUser,
+        )],
+        vec![
+            make_unit(
+                r"C:\Apps\VSCode",
+                "VSCode",
+                true,
+                ScanRootKind::UserPrograms,
+                200_000_000,
+                Some("exe"),
+            ),
+            old_orphan,
+        ],
+        &[],
+        &UserRules::default(),
+        vec!["v1".to_string()],
+        10,
+    );
+
+    let mut new_orphan = make_unit(
+        r"C:\Users\demo\AppData\Roaming\RemovedGameHelper",
+        "RemovedGameHelper",
+        true,
+        ScanRootKind::AppDataRoaming,
+        80_000_000,
+        Some("log"),
+    );
+    new_orphan.has_cache_or_log_signals = true;
+
+    let report_v2 = recompute_report(
+        vec![make_app(
+            "vscode",
+            "Visual Studio Code",
+            Some("Microsoft"),
+            Some(r"C:\Apps\VSCode"),
+            None,
+            InstallSource::RegistryUser,
+        )],
+        vec![
+            make_unit(
+                r"C:\Apps\VSCode",
+                "VSCode",
+                true,
+                ScanRootKind::UserPrograms,
+                200_000_000,
+                Some("exe"),
+            ),
+            make_unit(
+                r"C:\Users\demo\Downloads\BigModelWeights.gguf",
+                "BigModelWeights.gguf",
+                false,
+                ScanRootKind::Downloads,
+                4_500_000_000,
+                Some("gguf"),
+            ),
+            new_orphan,
+        ],
+        &[],
+        &UserRules::default(),
+        vec!["v2".to_string()],
+        12,
+    );
+
+    let snap1 = build_snapshot_from_report(&report_v1);
+    let snap2 = build_snapshot_from_report(&report_v2);
+    assert!(!snap1.top_large_units.is_empty());
+    assert_eq!(snap1.orphan_residues.len(), 1);
+    assert_eq!(snap2.orphan_residues.len(), 1);
+
+    let diff = diff_snapshots(&snap1, &snap2);
+    assert!(
+        diff.new_large_units
+            .iter()
+            .any(|u| u.name == "BigModelWeights.gguf"),
+        "应检测到新增大体积占用项 BigModelWeights.gguf: {:?}",
+        diff.new_large_units
+    );
+    assert_eq!(diff.added_orphans.len(), 1);
+    assert_eq!(diff.added_orphans[0].name, "RemovedGameHelper");
+    assert_eq!(diff.removed_orphans.len(), 1);
+    assert_eq!(diff.removed_orphans[0].name, "LegacyTool");
+}
+
+#[test]
 fn filesystem_and_git_repo_scanner_reads_real_temp_tree() {
     let tmp = TempDir::new().expect("创建临时目录失败");
     let repo_dir = tmp.path().join("demo-repo");
