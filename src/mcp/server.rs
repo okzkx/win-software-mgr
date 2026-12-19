@@ -1,0 +1,199 @@
+//! MCP 标准 stdio 服务端循环与 JSON-RPC 2.0 路由分发器。
+
+use std::io::{BufRead, Write};
+
+use serde_json::{Value, json};
+
+use crate::mcp::protocol::{
+    JsonRpcRequest, JsonRpcResponse, ToolCallResult, ToolDefinition, error_codes,
+    negotiate_protocol_version,
+};
+use crate::mcp::session::McpSession;
+
+/// MCP 服务器实例（持有会话状态与工具路由，可绑定真实 stdio 或内存缓冲进行测试）
+pub struct McpServer {
+    session: McpSession,
+    initialized: bool,
+}
+
+impl McpServer {
+    pub fn new(session: McpSession) -> Self {
+        Self {
+            session,
+            initialized: false,
+        }
+    }
+
+    pub fn new_default() -> Self {
+        Self::new(McpSession::new_default())
+    }
+
+    pub fn session(&self) -> &McpSession {
+        &self.session
+    }
+
+    pub fn session_mut(&mut self) -> &mut McpSession {
+        &mut self.session
+    }
+
+    /// 返回当前已注册的全部 MCP 工具定义
+    pub fn list_tools(&self) -> Vec<ToolDefinition> {
+        Vec::new()
+    }
+
+    /// 按行读取 JSON-RPC 2.0 请求并将响应逐行写入 `writer`；遇到 EOF 时优雅退出。
+    ///
+    /// 注意：协议帧严格独占 `writer`（即 stdout），任何诊断日志只允许写入 `stderr`。
+    pub fn run_stdio_loop<R: BufRead, W: Write>(
+        &mut self,
+        reader: R,
+        mut writer: W,
+    ) -> std::io::Result<()> {
+        for line_res in reader.lines() {
+            let line = line_res?;
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(resp) = self.handle_raw_line(trimmed) {
+                let encoded = serde_json::to_string(&resp).unwrap_or_else(|e| {
+                    eprintln!("[WinAtlas MCP] 序列化响应失败: {e}");
+                    r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"内部响应序列化失败"}}"#
+                        .to_string()
+                });
+                writeln!(writer, "{encoded}")?;
+                writer.flush()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 处理单行原始 JSON-RPC 报文；通知消息返回 `None`，请求消息返回 `Some(JsonRpcResponse)`
+    pub fn handle_raw_line(&mut self, line: &str) -> Option<JsonRpcResponse> {
+        let req: JsonRpcRequest = match serde_json::from_str(line) {
+            Ok(r) => r,
+            Err(err) => {
+                return Some(JsonRpcResponse::err(
+                    Value::Null,
+                    error_codes::PARSE_ERROR,
+                    format!("JSON 解析失败: {err}"),
+                    None,
+                ));
+            }
+        };
+
+        if req.jsonrpc != "2.0" {
+            let id = req.id.unwrap_or(Value::Null);
+            return Some(JsonRpcResponse::err(
+                id,
+                error_codes::INVALID_REQUEST,
+                "jsonrpc 字段必须为 \"2.0\"",
+                None,
+            ));
+        }
+
+        // 无 id 的消息视为 JSON-RPC 通知，按规范不得回写响应
+        let Some(id) = req.id else {
+            self.handle_notification(&req.method, req.params.as_ref());
+            return None;
+        };
+
+        Some(self.handle_request(id, &req.method, req.params))
+    }
+
+    fn handle_notification(&mut self, method: &str, _params: Option<&Value>) {
+        if method == "notifications/initialized" {
+            self.initialized = true;
+            eprintln!("[WinAtlas MCP] 客户端握手确认完成");
+        }
+    }
+
+    fn handle_request(&mut self, id: Value, method: &str, params: Option<Value>) -> JsonRpcResponse {
+        match method {
+            "initialize" => self.handle_initialize(id, params),
+            "ping" => JsonRpcResponse::ok(id, json!({})),
+            "tools/list" => {
+                let tools = self.list_tools();
+                JsonRpcResponse::ok(id, json!({ "tools": tools }))
+            }
+            "tools/call" => self.handle_tools_call(id, params),
+            _ => JsonRpcResponse::err(
+                id,
+                error_codes::METHOD_NOT_FOUND,
+                format!("不支持的 MCP 方法: {method}"),
+                None,
+            ),
+        }
+    }
+
+    fn handle_initialize(&mut self, id: Value, params: Option<Value>) -> JsonRpcResponse {
+        let requested_version = params
+            .as_ref()
+            .and_then(|v| v.get("protocolVersion"))
+            .and_then(Value::as_str);
+        let negotiated = negotiate_protocol_version(requested_version);
+        self.initialized = true;
+
+        JsonRpcResponse::ok(
+            id,
+            json!({
+                "protocolVersion": negotiated,
+                "capabilities": {
+                    "tools": {
+                        "listChanged": false
+                    }
+                },
+                "serverInfo": {
+                    "name": "winatlas",
+                    "version": env!("CARGO_PKG_VERSION")
+                },
+                "instructions": "WinAtlas（视界清册）本机 Windows 软件与全盘文件归属分析 MCP 服务。请优先通过只读工具核实空间占比、目录树与文件归属证据链。"
+            }),
+        )
+    }
+
+    fn handle_tools_call(&mut self, id: Value, params: Option<Value>) -> JsonRpcResponse {
+        let Some(params_obj) = params.as_ref().and_then(Value::as_object) else {
+            return JsonRpcResponse::err(
+                id,
+                error_codes::INVALID_PARAMS,
+                "tools/call 缺少 params 对象",
+                None,
+            );
+        };
+        let Some(name) = params_obj.get("name").and_then(Value::as_str) else {
+            return JsonRpcResponse::err(
+                id,
+                error_codes::INVALID_PARAMS,
+                "tools/call 缺少必填字段 name",
+                None,
+            );
+        };
+        let args = params_obj
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if !args.is_object() {
+            return JsonRpcResponse::err(
+                id,
+                error_codes::INVALID_PARAMS,
+                "tools/call 的 arguments 必须为 JSON 对象",
+                None,
+            );
+        }
+
+        match self.dispatch_tool(name, &args) {
+            Some(result) => JsonRpcResponse::ok(id, result.to_mcp_value()),
+            None => JsonRpcResponse::err(
+                id,
+                error_codes::METHOD_NOT_FOUND,
+                format!("未知工具: {name}"),
+                None,
+            ),
+        }
+    }
+
+    fn dispatch_tool(&mut self, _name: &str, _args: &Value) -> Option<ToolCallResult> {
+        None
+    }
+}
