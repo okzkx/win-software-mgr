@@ -3,6 +3,7 @@
 pub mod anchors;
 pub mod appx;
 pub mod filesystem;
+pub mod msi;
 pub mod portable_git;
 pub mod shortcut_pe;
 pub mod steam;
@@ -22,6 +23,7 @@ use crate::model::{
 };
 use crate::scanner::anchors::{AuthorityAnchor, AuthorityAnchorSet, AuthorityAnchorSource};
 use crate::scanner::appx::{AppxPackageRecord, discover_appx_packages};
+use crate::scanner::msi::{apply_msi_anchors, discover_msi_anchors};
 use crate::scanner::filesystem::{
     build_scan_roots, scan_additional_install_dirs, scan_file_units_with_exclusions,
 };
@@ -44,7 +46,9 @@ pub fn run_full_scan(config: &ScanScopeConfig, rules: &UserRules) -> ScanReport 
     let pkg_apps = discover_package_manager_apps();
     let steam_manifests = discover_steam_manifests();
     let appx_packages = discover_appx_packages();
+    let msi_result = discover_msi_anchors();
     let mut anchors = AuthorityAnchorSet::default();
+    apply_msi_anchors(&msi_result, &mut anchors);
 
     let mut apps = build_canonical_apps(
         raw_registry_apps,
