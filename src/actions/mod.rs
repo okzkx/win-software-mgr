@@ -1,6 +1,7 @@
 //! Windows 桌面安全动作：资源管理器定位、启动程序、通用路径安全守卫、操作审计日志与可撤销归档整理。
 
 pub mod audit_log;
+pub mod cleanup_risk;
 pub mod organize;
 pub mod safety;
 
