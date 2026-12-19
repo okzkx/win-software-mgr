@@ -1,13 +1,20 @@
 //! MCP 进程内扫描会话状态容器：管理清册只读/读写上下文、常驻扫描报告与缓存状态。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::catalog::git_store::{build_snapshot_from_report, diff_snapshots};
+use anyhow::Result;
+
+use crate::actions::audit_log::AuditLogStore;
+use crate::actions::organize::OrganizePlan;
+use crate::actions::safety::PathSafetyGuard;
+use crate::catalog::git_store::{GitCatalogStore, build_snapshot_from_report, diff_snapshots};
 use crate::fs_tree::default_cache_dir;
 use crate::model::{
     CatalogSnapshot, GitCommitEntry, ScanReport, ScanScopeConfig, SnapshotDiff, UserRules,
 };
+use crate::scanner::recompute_report_full;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -28,6 +35,8 @@ pub struct McpSession {
     rules: UserRules,
     /// 最近一次完整扫描报告（含全盘归属图与权威锚点，供多次工具调用零重扫复用）
     report: Option<ScanReport>,
+    /// 待确认的一次性归档预览计划表（执行后立即消耗防重放）
+    organize_plans: HashMap<String, OrganizePlan>,
 }
 
 impl McpSession {
@@ -53,6 +62,7 @@ impl McpSession {
             config,
             rules,
             report: None,
+            organize_plans: HashMap::new(),
         }
     }
 
@@ -78,6 +88,14 @@ impl McpSession {
         &self.rules
     }
 
+    pub fn config_mut(&mut self) -> &mut ScanScopeConfig {
+        &mut self.config
+    }
+
+    pub fn rules_mut(&mut self) -> &mut UserRules {
+        &mut self.rules
+    }
+
     pub fn report(&self) -> Option<&ScanReport> {
         self.report.as_ref()
     }
@@ -88,6 +106,56 @@ impl McpSession {
 
     pub fn take_report(&mut self) -> Option<ScanReport> {
         self.report.take()
+    }
+
+    /// 懒打开可写清册仓库（仅在写清册或提交快照时调用，保证只读工具零写入）
+    pub fn open_writable_catalog(&self) -> Result<GitCatalogStore> {
+        GitCatalogStore::open(self.catalog_dir.clone())
+    }
+
+    /// 持久化当前 `UserRules` 到 `rules.toml`，并在内存已有扫描报告时零读盘原地重算归属图
+    pub fn persist_rules_and_recompute(&mut self) -> Result<bool> {
+        let store = self.open_writable_catalog()?;
+        store.save_rules(&self.rules)?;
+        if let Some(old_report) = self.report.take() {
+            let refreshed = recompute_report_full(old_report, &self.rules);
+            self.report = Some(refreshed);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// 持久化当前 `ScanScopeConfig` 到 `config.toml`
+    pub fn persist_config(&self) -> Result<()> {
+        let store = self.open_writable_catalog()?;
+        store.save_config(&self.config)
+    }
+
+    /// 构建包含当前扫描应用本体与清册/缓存目录保护的路径安全守卫
+    pub fn build_safety_guard(&self) -> PathSafetyGuard {
+        PathSafetyGuard::from_context(
+            self.report.as_ref(),
+            Some(&self.catalog_dir),
+            Some(&self.cache_dir),
+        )
+    }
+
+    /// 返回绑定到当前清册目录的操作审计日志存储
+    pub fn audit_log_store(&self) -> AuditLogStore {
+        AuditLogStore::new(self.catalog_dir.clone())
+    }
+
+    pub fn store_organize_plan(&mut self, plan: OrganizePlan) {
+        self.organize_plans.insert(plan.plan_id.clone(), plan);
+    }
+
+    pub fn take_organize_plan(&mut self, plan_id: &str) -> Option<OrganizePlan> {
+        self.organize_plans.remove(plan_id)
+    }
+
+    pub fn get_organize_plan(&self, plan_id: &str) -> Option<&OrganizePlan> {
+        self.organize_plans.get(plan_id)
     }
 
     /// 从磁盘只读重新加载最新配置与规则（若桌面端有更新）

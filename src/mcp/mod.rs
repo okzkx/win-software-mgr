@@ -3,6 +3,8 @@
 pub mod protocol;
 pub mod server;
 pub mod session;
+pub mod tools_catalog;
+pub mod tools_organize;
 pub mod tools_readonly;
 
 use std::io::{self, BufReader};
@@ -527,5 +529,264 @@ mod tests {
         // 确认未新增任何 Git 提交或未提交变更
         assert_eq!(store.list_commits(10).len(), 1);
         assert!(!store.has_uncommitted_changes());
+    }
+
+    #[test]
+    fn catalog_tools_update_rules_scope_recompute_and_commit_snapshot() {
+        use crate::catalog::git_store::GitCatalogStore;
+
+        let tmp = TempDir::new().unwrap();
+        let catalog_dir = tmp.path().join("catalog_write");
+        let cache_dir = tmp.path().join("cache");
+
+        let mut server = McpServer::new(
+            McpSession::new_with_dirs(catalog_dir.clone(), cache_dir)
+                .with_report(build_mock_report()),
+        );
+
+        // 1. 非法分类或不存在的应用 ID 应报错且不污染 rules.toml
+        let bad_cat = call_tool(
+            &mut server,
+            "winatlas_set_app_category",
+            json!({ "app_id": "vs-code", "function_category": "not_a_category" }),
+        );
+        assert_eq!(bad_cat["isError"], true);
+        assert_eq!(bad_cat["structuredContent"]["code"], "INVALID_FUNCTION_CATEGORY");
+
+        let bad_app = call_tool(
+            &mut server,
+            "winatlas_set_app_category",
+            json!({ "app_id": "no-such-app", "function_category": "gaming" }),
+        );
+        assert_eq!(bad_app["isError"], true);
+        assert_eq!(bad_app["structuredContent"]["code"], "APP_NOT_FOUND");
+        assert!(!catalog_dir.join("rules.toml").exists());
+
+        // 2. 合法修改分类与备注，立即零读盘刷新内存汇总
+        let ok_cat = call_tool(
+            &mut server,
+            "winatlas_set_app_category",
+            json!({
+                "app_id": "vs-code",
+                "function_category": "ai_and_automation",
+                "note": "主力研发与 AI 编辑器"
+            }),
+        );
+        assert_eq!(ok_cat["isError"], false);
+        assert_eq!(ok_cat["structuredContent"]["recomputed_in_memory"], true);
+        assert_eq!(
+            ok_cat["structuredContent"]["current_app"]["function_category"],
+            "ai_and_automation"
+        );
+
+        let detail = call_tool(&mut server, "winatlas_get_app_detail", json!({ "app_id": "vs-code" }));
+        assert_eq!(detail["structuredContent"]["function_category"], "ai_and_automation");
+        assert_eq!(detail["structuredContent"]["user_note"], "主力研发与 AI 编辑器");
+
+        // 3. 把原本的孤立软件残留手动归属到 Steam，并标记一个多应用容器目录
+        let path_rule = call_tool(
+            &mut server,
+            "winatlas_set_path_rule",
+            json!({
+                "action": "assign_app",
+                "path": r"C:\Users\Demo\AppData\Local\OldUninstalledTool",
+                "app_id": "steam"
+            }),
+        );
+        assert_eq!(path_rule["isError"], false);
+        assert!(
+            path_rule["structuredContent"]["after_owner"]
+                .as_str()
+                .unwrap()
+                .contains("Steam")
+        );
+
+        let container_res = call_tool(
+            &mut server,
+            "winatlas_set_path_rule",
+            json!({ "action": "mark_container", "path": r"D:\Softwares" }),
+        );
+        assert_eq!(container_res["isError"], false);
+
+        // 4. 更新扫描范围并落盘 config.toml
+        let scope_res = call_tool(
+            &mut server,
+            "winatlas_update_scan_scope",
+            json!({
+                "add_drives": ["d:"],
+                "add_excluded_paths": [r"D:\Backups"],
+                "prefer_fast_channel": false
+            }),
+        );
+        assert_eq!(scope_res["isError"], false);
+        assert_eq!(scope_res["structuredContent"]["config"]["full_scan_drives"][0], r"D:\");
+        assert_eq!(scope_res["structuredContent"]["config"]["prefer_fast_channel"], false);
+
+        // 5. 提交本地 Git 快照并通过 winatlas_git_history_and_diff 可见
+        let commit_res = call_tool(
+            &mut server,
+            "winatlas_commit_snapshot",
+            json!({ "note": "AI 协助整理清册规则" }),
+        );
+        assert_eq!(commit_res["isError"], false);
+        assert_eq!(commit_res["structuredContent"]["pushed_to_remote"], false);
+
+        let hist = call_tool(&mut server, "winatlas_git_history_and_diff", json!({}));
+        assert_eq!(hist["structuredContent"]["commits"].as_array().unwrap().len(), 1);
+        assert!(
+            hist["structuredContent"]["commits"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("AI 协助整理清册规则")
+        );
+
+        // 6. 导出 Markdown 报告
+        let export = call_tool(&mut server, "winatlas_export_report", json!({}));
+        assert_eq!(export["isError"], false);
+        let export_path = export["structuredContent"]["export_path"].as_str().unwrap();
+        assert!(std::path::Path::new(export_path).is_file());
+
+        // 校验落盘 rules.toml 真实生效
+        let store = GitCatalogStore::open(catalog_dir).unwrap();
+        let saved_rules = store.load_rules();
+        assert!(saved_rules.app_function_overrides.contains_key("vs-code"));
+        assert!(saved_rules.container_directories.contains(&r"d:\softwares".to_string()));
+    }
+
+    #[test]
+    fn organize_two_phase_plan_execute_guard_and_undo_work_in_sandbox() {
+        let tmp = TempDir::new().unwrap();
+        let catalog_dir = tmp.path().join("catalog");
+        let cache_dir = tmp.path().join("cache");
+        let sandbox = tmp.path().join("Downloads");
+        let archive = tmp.path().join("Archive");
+        std::fs::create_dir_all(&sandbox).unwrap();
+        std::fs::create_dir_all(&archive).unwrap();
+
+        // 准备沙箱文件、子目录与一个已存在的同名目标文件
+        let f_setup = sandbox.join("old_tool_setup.exe");
+        let d_assets = sandbox.join("LooseAssets");
+        let f_conflict = sandbox.join("exists.txt");
+        let dst_conflict = archive.join("exists.txt");
+        std::fs::create_dir_all(&d_assets).unwrap();
+        std::fs::write(&f_setup, b"installer-payload").unwrap();
+        std::fs::write(d_assets.join("readme.md"), b"hello assets").unwrap();
+        std::fs::write(&f_conflict, b"new-content").unwrap();
+        std::fs::write(&dst_conflict, b"keep-existing").unwrap();
+
+        let mut server = McpServer::new(McpSession::new_with_dirs(catalog_dir.clone(), cache_dir));
+
+        // 1. 未经预览直接执行必须被拒
+        let no_plan = call_tool(
+            &mut server,
+            "winatlas_execute_organize",
+            json!({ "plan_id": "fake-id", "digest": "0000", "user_confirmed": true }),
+        );
+        assert_eq!(no_plan["isError"], true);
+        assert_eq!(no_plan["structuredContent"]["code"], "PLAN_NOT_FOUND");
+
+        // 2. 生成混合预览计划（含合法文件、合法目录、同名冲突文件、系统禁区路径）
+        let plan_res = call_tool(
+            &mut server,
+            "winatlas_plan_organize",
+            json!({
+                "items": [
+                    {
+                        "source_path": f_setup.to_string_lossy(),
+                        "destination_dir": archive.join("Installers").to_string_lossy()
+                    },
+                    {
+                        "source_path": d_assets.to_string_lossy(),
+                        "destination_dir": archive.to_string_lossy()
+                    },
+                    {
+                        "source_path": f_conflict.to_string_lossy(),
+                        "destination_dir": archive.to_string_lossy()
+                    },
+                    {
+                        "source_path": r"C:\Windows\System32\notepad.exe",
+                        "destination_dir": archive.to_string_lossy()
+                    }
+                ]
+            }),
+        );
+        assert_eq!(plan_res["isError"], false);
+        let plan_data = &plan_res["structuredContent"];
+        assert_eq!(plan_data["allowed_count"], 2);
+        assert_eq!(plan_data["blocked_count"], 2);
+        assert_eq!(plan_data["items"][2]["block_code"], "DESTINATION_EXISTS");
+        assert_eq!(plan_data["items"][3]["block_code"], "SYSTEM_PATH_PROTECTED");
+
+        // 预览阶段零改盘
+        assert!(f_setup.exists());
+        assert!(d_assets.exists());
+
+        let plan_id = plan_data["plan_id"].as_str().unwrap().to_string();
+        let digest = plan_data["digest"].as_str().unwrap().to_string();
+
+        // 3. 未确认或摘要不匹配必须拒绝执行
+        let unconfirmed = call_tool(
+            &mut server,
+            "winatlas_execute_organize",
+            json!({ "plan_id": plan_id, "digest": digest, "user_confirmed": false }),
+        );
+        assert_eq!(unconfirmed["isError"], true);
+        assert_eq!(unconfirmed["structuredContent"]["code"], "USER_CONFIRMATION_REQUIRED");
+
+        let bad_digest = call_tool(
+            &mut server,
+            "winatlas_execute_organize",
+            json!({ "plan_id": plan_id, "digest": "tampered", "user_confirmed": true }),
+        );
+        assert_eq!(bad_digest["isError"], true);
+        assert_eq!(bad_digest["structuredContent"]["code"], "PLAN_DIGEST_MISMATCH");
+
+        // 4. 正确确认执行
+        let exec_res = call_tool(
+            &mut server,
+            "winatlas_execute_organize",
+            json!({ "plan_id": plan_id, "digest": digest, "user_confirmed": true }),
+        );
+        assert_eq!(exec_res["isError"], false);
+        assert_eq!(exec_res["structuredContent"]["succeeded_count"], 2);
+        assert_eq!(exec_res["structuredContent"]["skipped_count"], 2);
+        assert_eq!(exec_res["structuredContent"]["failed_count"], 0);
+
+        let moved_setup = archive.join("Installers").join("old_tool_setup.exe");
+        let moved_assets = archive.join("LooseAssets");
+        assert!(!f_setup.exists());
+        assert!(moved_setup.is_file());
+        assert!(!d_assets.exists());
+        assert!(moved_assets.join("readme.md").is_file());
+        // 同名冲突目标完好未被覆盖
+        assert_eq!(std::fs::read(&dst_conflict).unwrap(), b"keep-existing");
+        assert!(f_conflict.exists());
+
+        // 一次性计划不可重放
+        let replay = call_tool(
+            &mut server,
+            "winatlas_execute_organize",
+            json!({ "plan_id": plan_id, "digest": digest, "user_confirmed": true }),
+        );
+        assert_eq!(replay["isError"], true);
+        assert_eq!(replay["structuredContent"]["code"], "PLAN_NOT_FOUND");
+
+        // 5. 一键撤销搬回原路径
+        let undo_res = call_tool(
+            &mut server,
+            "winatlas_undo_organize",
+            json!({ "batch_id": plan_id }),
+        );
+        assert_eq!(undo_res["isError"], false);
+        assert_eq!(undo_res["structuredContent"]["succeeded_count"], 2);
+        assert!(f_setup.is_file());
+        assert_eq!(std::fs::read(&f_setup).unwrap(), b"installer-payload");
+        assert!(d_assets.join("readme.md").is_file());
+        assert!(!moved_setup.exists());
+        assert!(!moved_assets.exists());
+
+        // 校验审计日志同时记录了归档与撤销
+        let records = server.session().audit_log_store().read_by_batch(&plan_id);
+        assert_eq!(records.len(), 4);
     }
 }
