@@ -9,6 +9,7 @@ use crate::mcp::protocol::{
     negotiate_protocol_version,
 };
 use crate::mcp::session::McpSession;
+use crate::mcp::tools_readonly::{dispatch_readonly_tool, readonly_tool_definitions};
 
 /// MCP 服务器实例（持有会话状态与工具路由，可绑定真实 stdio 或内存缓冲进行测试）
 pub struct McpServer {
@@ -38,7 +39,7 @@ impl McpServer {
 
     /// 返回当前已注册的全部 MCP 工具定义
     pub fn list_tools(&self) -> Vec<ToolDefinition> {
-        Vec::new()
+        readonly_tool_definitions()
     }
 
     /// 按行读取 JSON-RPC 2.0 请求并将响应逐行写入 `writer`；遇到 EOF 时优雅退出。
@@ -193,7 +194,7 @@ impl McpServer {
         }
     }
 
-    fn dispatch_tool(&mut self, _name: &str, _args: &Value) -> Option<ToolCallResult> {
-        None
+    fn dispatch_tool(&mut self, name: &str, args: &Value) -> Option<ToolCallResult> {
+        dispatch_readonly_tool(&mut self.session, name, args)
     }
 }
