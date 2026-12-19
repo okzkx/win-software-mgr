@@ -398,4 +398,134 @@ mod tests {
         assert!(!catalog_dir.exists());
         assert!(!cache_dir.exists());
     }
+
+    #[test]
+    fn readonly_disk_tree_search_explain_and_git_diff_work_without_writes() {
+        use crate::catalog::git_store::GitCatalogStore;
+        use crate::classifier::convergence::converge_volume_tree;
+        use crate::fs_tree::{FsTree, node_flags};
+        use crate::model::{ScanScopeConfig, UserRules};
+        use crate::scanner::anchors::AuthorityAnchorSet;
+
+        let tmp = TempDir::new().unwrap();
+        let catalog_dir = tmp.path().join("catalog");
+        let cache_dir = tmp.path().join("cache");
+
+        // 1. 先构造基线报告并落盘一笔 Git 快照（仅作为前置历史状态）
+        let store = GitCatalogStore::open(catalog_dir.clone()).unwrap();
+        let baseline_report = build_mock_report();
+        store
+            .save_snapshot_and_commit(
+                &baseline_report,
+                &UserRules::default(),
+                &ScanScopeConfig::default(),
+                Some("初始基线快照"),
+            )
+            .unwrap();
+        let commits_before = store.list_commits(10);
+        assert_eq!(commits_before.len(), 1);
+
+        // 2. 构造带紧凑全盘目录树的新报告（多了一个模拟盘符与大文件）
+        let mut current_report = build_mock_report();
+        let mut tree = FsTree::new(r"Z:\", 1_760_000_000);
+        let root = tree.root_id().unwrap();
+        let softs = tree.add_child(root, "Softwares", 0, 1_760_000_001, node_flags::IS_DIR);
+        let steam_dir = tree.add_child(softs, "Steam", 0, 1_760_000_002, node_flags::IS_DIR);
+        tree.add_child(steam_dir, "steam.exe", 50 * 1024 * 1024, 1_760_000_003, 0);
+        let docs = tree.add_child(root, "Docs", 0, 1_760_000_004, node_flags::IS_DIR);
+        tree.add_child(docs, "Handbook.pdf", 8 * 1024 * 1024, 1_760_000_005, 0);
+        tree.recompute_aggregates();
+
+        let mut anchors = AuthorityAnchorSet::default();
+        if let Some(assoc) = crate::scanner::file_associations::parse_open_command_association(
+            "pdf",
+            "MSEdgePDF",
+            None,
+            Some("Microsoft Edge"),
+        ) {
+            anchors.file_associations.insert("pdf".to_string(), assoc);
+        }
+        let graph = converge_volume_tree(
+            tree,
+            &mut current_report.apps,
+            &anchors,
+            &UserRules::default(),
+        );
+        current_report.volume_conservations.push(graph.conservation.clone());
+        current_report.volume_graphs.push(graph);
+        current_report.total_non_app_bytes += 8 * 1024 * 1024;
+
+        let expected_diff = store.compute_diff_against_latest(&current_report);
+
+        let mut server = McpServer::new(
+            McpSession::new_with_dirs(catalog_dir.clone(), cache_dir).with_report(current_report),
+        );
+
+        // 3. 测试目录树浏览（大小写不敏感 + 按体积排序 + 占比 + 分页）
+        let root_browse = call_tool(
+            &mut server,
+            "winatlas_browse_disk_tree",
+            json!({ "path": "z:\\", "limit": 10 }),
+        );
+        assert_eq!(root_browse["isError"], false);
+        let children = root_browse["structuredContent"]["children"]
+            .as_array()
+            .unwrap();
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0]["name"], "Softwares");
+        assert_eq!(children[1]["name"], "Docs");
+
+        let sub_browse = call_tool(
+            &mut server,
+            "winatlas_browse_disk_tree",
+            json!({ "path": "z:\\softwares\\steam" }),
+        );
+        assert_eq!(sub_browse["isError"], false);
+        assert_eq!(sub_browse["structuredContent"]["children"][0]["name"], "steam.exe");
+
+        // 4. 测试跨卷单文件检索
+        let search_res = call_tool(
+            &mut server,
+            "winatlas_search_files",
+            json!({ "query": "handbook.pdf", "only_files": true }),
+        );
+        assert_eq!(search_res["isError"], false);
+        let hits = search_res["structuredContent"]["items"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["path"], r"Z:\Docs\Handbook.pdf");
+
+        // 5. 测试单文件归属证据链反查（含默认打开软件标注）
+        let explain_res = call_tool(
+            &mut server,
+            "winatlas_explain_path",
+            json!({ "path": r"z:\docs\handbook.pdf" }),
+        );
+        assert_eq!(explain_res["isError"], false);
+        let chain = explain_res["structuredContent"]["evidence_chain"]
+            .as_array()
+            .unwrap();
+        assert!(chain.len() >= 3);
+        assert!(
+            chain
+                .iter()
+                .any(|s| s.as_str().is_some_and(|t| t.contains("Microsoft Edge")))
+        );
+
+        // 6. 测试 Git 历史与差异对比（与 GitCatalogStore::compute_diff_against_latest 完全一致）
+        let git_res = call_tool(
+            &mut server,
+            "winatlas_git_history_and_diff",
+            json!({ "commit_limit": 5 }),
+        );
+        assert_eq!(git_res["isError"], false);
+        assert_eq!(git_res["structuredContent"]["commits"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            git_res["structuredContent"]["diff_against_latest"]["non_app_bytes_delta"],
+            expected_diff.non_app_bytes_delta
+        );
+
+        // 确认未新增任何 Git 提交或未提交变更
+        assert_eq!(store.list_commits(10).len(), 1);
+        assert!(!store.has_uncommitted_changes());
+    }
 }

@@ -8,8 +8,11 @@ use std::collections::HashSet;
 use chrono::Utc;
 use serde_json::{Value, json};
 
-use crate::classifier::convergence::AttributionDecision;
-use crate::format::{format_bytes, format_timestamp, normalize_path_key};
+use crate::classifier::boundary::DirectoryBoundaryKind;
+use crate::classifier::convergence::{
+    AttributionDecision, VolumeAttributionGraph, search_all_volumes,
+};
+use crate::format::{format_bytes, format_signed_bytes, format_timestamp, normalize_path_key};
 use crate::fs_tree::{
     cache_path_for_root, list_local_fixed_drives, probe_fast_channels,
 };
@@ -191,6 +194,100 @@ pub fn readonly_tool_definitions() -> Vec<ToolDefinition> {
             }),
             annotations: Some(ToolAnnotations::read_only()),
         },
+        ToolDefinition {
+            name: "winatlas_browse_disk_tree".to_string(),
+            description: "逐层浏览已全盘索引的磁盘目录树：传入盘符或任意目录路径（大小写不敏感），返回该节点摘要与按体积降序排列的直接子项分页列表（含相对父目录占比、归属染色、目录边界标签与是否多应用容器）。不传 path 时列出所有已索引卷根。".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "可选：目标盘符或目录路径（如 D:\\ 或 D:\\Games）。留空则返回所有已扫描卷根列表。"
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "子项分页起始偏移，默认 0。"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "每页返回的子项数，默认 30，最大 100。"
+                    }
+                },
+                "additionalProperties": false
+            }),
+            annotations: Some(ToolAnnotations::read_only()),
+        },
+        ToolDefinition {
+            name: "winatlas_search_files".to_string(),
+            description: "跨全部已索引盘符按文件名、后缀、路径片段或归属关键词即时检索单个文件或目录，按相关度与体积降序返回命中列表（未全盘索引时自动降级检索常规扫描单元）。".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "必填：文件名、扩展名、路径片段或应用名关键词（支持空格多词 AND）。"
+                    },
+                    "only_files": {
+                        "type": "boolean",
+                        "description": "可选：为 true 时仅返回文件，不包含目录。"
+                    },
+                    "only_dirs": {
+                        "type": "boolean",
+                        "description": "可选：为 true 时仅返回目录。"
+                    },
+                    "min_size_mb": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "可选：最小体积过滤（MB）。"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "最多返回条数，默认 30，最大 100。"
+                    }
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            }),
+            annotations: Some(ToolAnnotations::read_only()),
+        },
+        ToolDefinition {
+            name: "winatlas_explain_path".to_string(),
+            description: "输入任意磁盘文件或目录路径，返回完整可解释的归属证据链：目录边界、结构指纹、命中的权威锚点或启发式规则、置信度与常用默认打开软件标注。".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "必填：要反查归属证据链的文件或文件夹绝对路径。"
+                    }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            annotations: Some(ToolAnnotations::read_only()),
+        },
+        ToolDefinition {
+            name: "winatlas_git_history_and_diff".to_string(),
+            description: "只读读取本地 Git 资产清册的最近提交记录，并计算当前会话扫描结果相对最新历史快照的应用增减、三大分类体积变化、新增大体积占用项与孤立残留变化。".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "commit_limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50,
+                        "description": "最多返回最近多少条 Git 提交记录，默认 15，最大 50。"
+                    }
+                },
+                "additionalProperties": false
+            }),
+            annotations: Some(ToolAnnotations::read_only()),
+        },
     ]
 }
 
@@ -207,6 +304,10 @@ pub fn dispatch_readonly_tool(
         "winatlas_list_apps" => Some(handle_list_apps(session, args)),
         "winatlas_get_app_detail" => Some(handle_get_app_detail(session, args)),
         "winatlas_find_cleanup_candidates" => Some(handle_find_cleanup_candidates(session, args)),
+        "winatlas_browse_disk_tree" => Some(handle_browse_disk_tree(session, args)),
+        "winatlas_search_files" => Some(handle_search_files(session, args)),
+        "winatlas_explain_path" => Some(handle_explain_path(session, args)),
+        "winatlas_git_history_and_diff" => Some(handle_git_history_and_diff(session, args)),
         _ => None,
     }
 }
@@ -1149,4 +1250,519 @@ fn serialize_unit_summary(unit: &FileUnit) -> Value {
         "owner_label": owner_label,
         "ownership": owner_detail
     })
+}
+
+
+fn handle_browse_disk_tree(session: &mut McpSession, args: &Value) -> ToolCallResult {
+    if let Err(err_res) = ensure_report_or_guide(session, false) {
+        return err_res;
+    }
+
+    let report = session.report().expect("verified above");
+    if report.volume_graphs.is_empty() {
+        return ToolCallResult::business_error(
+            "当前扫描会话尚未包含全盘目录树索引。请调用 winatlas_scan 并传入 drives（例如 [\"D:\\\\\"]）完成全盘索引后再浏览目录树。",
+            json!({
+                "code": "VOLUME_TREE_NOT_INDEXED",
+                "suggested_tool": "winatlas_scan"
+            }),
+        );
+    }
+
+    let path_opt = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let Some(target_path) = path_opt else {
+        let volumes: Vec<Value> = report
+            .volume_graphs
+            .iter()
+            .map(|g| {
+                json!({
+                    "root_path": g.tree.root_path,
+                    "total_nodes": g.tree.len(),
+                    "scanned_bytes": g.conservation.scanned_total_bytes,
+                    "scanned_human": format_bytes(g.conservation.scanned_total_bytes),
+                    "attributed_bytes": g.conservation.attributed_bytes,
+                    "non_app_bytes": g.conservation.non_app_bytes,
+                    "access_denied_bytes": g.conservation.access_denied_bytes,
+                    "conservation_exact": g.conservation.is_exact()
+                })
+            })
+            .collect();
+        return ToolCallResult::success(
+            format!("当前已加载 {} 个全盘索引卷，请传入具体路径进一步钻取。", volumes.len()),
+            json!({ "volumes": volumes }),
+        );
+    };
+
+    let Some((graph, node_id)) = locate_node_across_volumes(&report.volume_graphs, target_path)
+    else {
+        let roots: Vec<&str> = report
+            .volume_graphs
+            .iter()
+            .map(|g| g.tree.root_path.as_str())
+            .collect();
+        return ToolCallResult::business_error(
+            format!(
+                "在已索引的全盘目录树中未找到路径：{target_path}。当前已索引根：{:?}",
+                roots
+            ),
+            json!({
+                "code": "PATH_NOT_FOUND_IN_TREE",
+                "indexed_roots": roots
+            }),
+        );
+    };
+
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, MAX_PAGE_LIMIT))
+        .unwrap_or(30);
+
+    let node = graph.tree.node(node_id).expect("valid node_id");
+    let parent_total = node.subtree_size.max(1);
+    let children_ids = graph.tree.children_sorted_by_size(node_id);
+    let total_children = children_ids.len();
+
+    let children_page: Vec<Value> = children_ids
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .filter_map(|cid| {
+            let child = graph.tree.node(cid)?;
+            let share_pct = (child.subtree_size as f64 / parent_total as f64 * 1000.0).round() / 10.0;
+            let boundary = graph.boundary_of(cid);
+            let is_container = matches!(boundary, Some(DirectoryBoundaryKind::MultiAppContainer));
+            Some(json!({
+                "name": graph.tree.node_name(cid),
+                "path": graph.tree.full_path(cid),
+                "is_dir": child.is_dir(),
+                "size_bytes": child.subtree_size,
+                "size_human": format_bytes(child.subtree_size),
+                "share_of_parent_percent": share_pct,
+                "file_count": if child.is_dir() { child.subtree_files } else { 1 },
+                "dir_count": child.subtree_dirs,
+                "modified_at": format_timestamp((child.modified_unix > 0).then_some(child.modified_unix)),
+                "is_access_denied": child.is_access_denied(),
+                "is_reparse_skipped": child.is_reparse_skipped(),
+                "boundary_label": boundary.map(|b| b.label()),
+                "is_multi_app_container": is_container,
+                "fingerprint": graph.fingerprint_of(cid).map(|f| f.label()),
+                "ownership": serialize_decision(graph.decision_of(cid))
+            }))
+        })
+        .collect();
+    let has_more = offset.saturating_add(children_page.len()) < total_children;
+
+    let current_path = graph.tree.full_path(node_id);
+    let current_boundary = graph.boundary_of(node_id);
+    let summary = format!(
+        "目录树节点「{}」共 {}（含 {} 个文件 / {} 个子目录，直接子项 {} 个，当前展示第 {}～{} 项）。",
+        current_path,
+        format_bytes(node.subtree_size),
+        node.subtree_files,
+        node.subtree_dirs,
+        total_children,
+        if children_page.is_empty() { 0 } else { offset + 1 },
+        offset + children_page.len()
+    );
+
+    ToolCallResult::success(
+        summary,
+        json!({
+            "node": {
+                "name": graph.tree.node_name(node_id),
+                "path": current_path,
+                "volume_root": graph.tree.root_path,
+                "is_dir": node.is_dir(),
+                "size_bytes": node.subtree_size,
+                "size_human": format_bytes(node.subtree_size),
+                "file_count": if node.is_dir() { node.subtree_files } else { 1 },
+                "dir_count": node.subtree_dirs,
+                "modified_at": format_timestamp((node.modified_unix > 0).then_some(node.modified_unix)),
+                "boundary_label": current_boundary.map(|b| b.label()),
+                "is_multi_app_container": matches!(current_boundary, Some(DirectoryBoundaryKind::MultiAppContainer)),
+                "fingerprint": graph.fingerprint_of(node_id).map(|f| f.label()),
+                "ownership": serialize_decision(graph.decision_of(node_id))
+            },
+            "total_children": total_children,
+            "offset": offset,
+            "limit": limit,
+            "has_more": has_more,
+            "children": children_page
+        }),
+    )
+}
+
+fn handle_search_files(session: &mut McpSession, args: &Value) -> ToolCallResult {
+    if let Err(err_res) = ensure_report_or_guide(session, false) {
+        return err_res;
+    }
+
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if query.is_empty() {
+        return ToolCallResult::business_error(
+            "query 不能为空。",
+            json!({ "code": "EMPTY_QUERY" }),
+        );
+    }
+
+    let only_files = args
+        .get("only_files")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let only_dirs = args
+        .get("only_dirs")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let min_size_bytes = args
+        .get("min_size_mb")
+        .and_then(Value::as_f64)
+        .map(|mb| (mb.max(0.0) * 1024.0 * 1024.0) as u64)
+        .unwrap_or(0);
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, MAX_PAGE_LIMIT))
+        .unwrap_or(30);
+
+    let report = session.report().expect("verified above");
+    let mut items: Vec<Value> = Vec::new();
+    let mut source_layer = "volume_tree";
+
+    if !report.volume_graphs.is_empty() {
+        // 多取候选后再做 only_files/only_dirs/min_size_bytes 过滤
+        let raw_hits = search_all_volumes(&report.volume_graphs, query, limit.saturating_mul(4).max(120));
+        for hit in raw_hits {
+            if only_files && hit.is_dir {
+                continue;
+            }
+            if only_dirs && !hit.is_dir {
+                continue;
+            }
+            if hit.size_bytes < min_size_bytes {
+                continue;
+            }
+            items.push(json!({
+                "name": hit.name,
+                "path": hit.full_path,
+                "volume_root": hit.volume_root,
+                "is_dir": hit.is_dir,
+                "size_bytes": hit.size_bytes,
+                "size_human": format_bytes(hit.size_bytes),
+                "owner_label": hit.owner_label,
+                "confidence": hit.confidence
+            }));
+            if items.len() >= limit {
+                break;
+            }
+        }
+    } else {
+        // 降级搜索常规扫描单元
+        source_layer = "file_unit_fallback";
+        let q_low = query.to_ascii_lowercase();
+        let mut matched: Vec<&FileUnit> = report
+            .file_units
+            .iter()
+            .filter(|u| {
+                if only_files && u.is_dir {
+                    return false;
+                }
+                if only_dirs && !u.is_dir {
+                    return false;
+                }
+                if u.size_bytes < min_size_bytes {
+                    return false;
+                }
+                u.name.to_ascii_lowercase().contains(&q_low)
+                    || u.path.to_ascii_lowercase().contains(&q_low)
+            })
+            .collect();
+        matched.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.path.cmp(&b.path)));
+        for u in matched.into_iter().take(limit) {
+            items.push(serialize_unit_summary(u));
+        }
+    }
+
+    let summary = format!(
+        "关键词「{}」共检索到 {} 条结果（数据源：{}）。",
+        query,
+        items.len(),
+        if source_layer == "volume_tree" {
+            "全盘目录树索引"
+        } else {
+            "常规扫描单元（尚未全盘索引）"
+        }
+    );
+
+    ToolCallResult::success(
+        summary,
+        json!({
+            "query": query,
+            "source_layer": source_layer,
+            "count": items.len(),
+            "items": items
+        }),
+    )
+}
+
+fn handle_explain_path(session: &mut McpSession, args: &Value) -> ToolCallResult {
+    if let Err(err_res) = ensure_report_or_guide(session, false) {
+        return err_res;
+    }
+
+    let target_path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if target_path.is_empty() {
+        return ToolCallResult::business_error(
+            "path 不能为空。",
+            json!({ "code": "EMPTY_PATH" }),
+        );
+    }
+
+    let report = session.report().expect("verified above");
+
+    // 1. 优先在已加载全盘目录树中精确命中节点，提取完整双向交汇证据链
+    if let Some((graph, node_id)) = locate_node_across_volumes(&report.volume_graphs, target_path) {
+        let node = graph.tree.node(node_id).expect("valid node_id");
+        let full_path = graph.tree.full_path(node_id);
+        let chain = graph.explain_node_chain(node_id);
+        let boundary = graph.boundary_of(node_id);
+        let fingerprint = graph.fingerprint_of(node_id);
+        let ownership = serialize_decision(graph.decision_of(node_id));
+
+        let summary = format!(
+            "路径「{}」归属反查完成：{}",
+            full_path,
+            graph
+                .decision_of(node_id)
+                .map(AttributionDecision::label)
+                .unwrap_or("未知")
+        );
+
+        return ToolCallResult::success(
+            summary,
+            json!({
+                "found": true,
+                "source_layer": "volume_tree",
+                "path": full_path,
+                "volume_root": graph.tree.root_path,
+                "is_dir": node.is_dir(),
+                "size_bytes": node.subtree_size,
+                "size_human": format_bytes(node.subtree_size),
+                "modified_at": format_timestamp((node.modified_unix > 0).then_some(node.modified_unix)),
+                "boundary_label": boundary.map(|b| b.label()),
+                "is_multi_app_container": matches!(boundary, Some(DirectoryBoundaryKind::MultiAppContainer)),
+                "fingerprint": fingerprint.map(|f| f.label()),
+                "ownership": ownership,
+                "evidence_chain": chain
+            }),
+        );
+    }
+
+    // 2. 回退匹配常规扫描单元（支持精确匹配或匹配最近父级目录单元）
+    let target_key = normalize_path_key(target_path);
+    let matched_unit = report
+        .file_units
+        .iter()
+        .filter(|u| {
+            let uk = normalize_path_key(&u.path);
+            target_key == uk || target_key.starts_with(&format!("{uk}\\"))
+        })
+        .max_by_key(|u| u.path.len());
+
+    if let Some(unit) = matched_unit {
+        let mut chain = vec![
+            format!("查询路径：{target_path}"),
+            format!("命中扫描单元：{}（来源 {}）", unit.path, unit.root_label),
+        ];
+        match &unit.ownership {
+            FileOwnership::Attributed {
+                app_name,
+                function_category,
+                role,
+                confidence,
+                source,
+                evidence,
+                ..
+            } => {
+                chain.push(format!(
+                    "归属结论：{} · {}（{}，置信度 {}%）",
+                    app_name,
+                    function_category.label(),
+                    role.label(),
+                    confidence
+                ));
+                chain.push(format!("判定来源：{} — {}", source.label(), evidence));
+            }
+            FileOwnership::NonApp {
+                category,
+                confidence,
+                reason,
+                associated_app,
+            } => {
+                chain.push(format!(
+                    "归属结论：非应用 · {}（置信度 {}%）",
+                    category.label(),
+                    confidence
+                ));
+                chain.push(format!("判定依据：{reason}"));
+                if let Some(open_with) = associated_app {
+                    chain.push(format!(
+                        "常用打开软件：{open_with}（仅标注，不计入该软件本体占用）"
+                    ));
+                }
+            }
+        }
+        return ToolCallResult::success(
+            format!("路径「{target_path}」已在常规扫描单元中匹配到归属信息。"),
+            json!({
+                "found": true,
+                "source_layer": "file_unit",
+                "matched_unit": serialize_unit_summary(unit),
+                "evidence_chain": chain
+            }),
+        );
+    }
+
+    ToolCallResult::business_error(
+        format!(
+            "当前扫描会话中未找到路径「{target_path}」的归属记录。若该路径位于尚未全盘索引的盘符，请先调用 winatlas_scan 指定对应盘符。"
+        ),
+        json!({
+            "code": "PATH_NOT_IN_SESSION",
+            "path": target_path
+        }),
+    )
+}
+
+fn handle_git_history_and_diff(session: &mut McpSession, args: &Value) -> ToolCallResult {
+    let commit_limit = args
+        .get("commit_limit")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, 50))
+        .unwrap_or(15);
+
+    let commits = session.list_commits_readonly(commit_limit);
+    let has_uncommitted = session.has_uncommitted_changes_readonly();
+    let latest_snapshot = session.load_latest_snapshot_readonly();
+
+    let diff_value = match session.report() {
+        Some(report) => {
+            let diff = session.compute_diff_against_latest_readonly(report);
+            json!({
+                "available": diff.baseline_created_at.is_some(),
+                "baseline_created_at": diff.baseline_created_at,
+                "added_apps": diff.added_apps,
+                "removed_apps": diff.removed_apps,
+                "recategorized_apps": diff.recategorized_apps.iter().map(|(name, old, new)| json!({
+                    "app_name": name,
+                    "from": old.label(),
+                    "to": new.label()
+                })).collect::<Vec<_>>(),
+                "attributed_bytes_delta": diff.attributed_bytes_delta,
+                "attributed_bytes_delta_human": format_signed_bytes(diff.attributed_bytes_delta),
+                "non_app_bytes_delta": diff.non_app_bytes_delta,
+                "non_app_bytes_delta_human": format_signed_bytes(diff.non_app_bytes_delta),
+                "cleanup_bytes_delta": diff.cleanup_bytes_delta,
+                "cleanup_bytes_delta_human": format_signed_bytes(diff.cleanup_bytes_delta),
+                "new_large_units": diff.new_large_units,
+                "added_orphans": diff.added_orphans,
+                "removed_orphans": diff.removed_orphans
+            })
+        }
+        None => json!({
+            "available": false,
+            "hint": "当前会话尚未扫描，无法计算与最新快照的增量差异；可先调用 winatlas_scan。"
+        }),
+    };
+
+    let summary = format!(
+        "清册 Git 仓库共读取到 {} 条近期提交，存在未提交变更：{}，存在历史基线快照：{}。",
+        commits.len(),
+        if has_uncommitted { "是" } else { "否" },
+        if latest_snapshot.is_some() { "是" } else { "否" }
+    );
+
+    ToolCallResult::success(
+        summary,
+        json!({
+            "catalog_dir": session.catalog_dir().to_string_lossy(),
+            "has_uncommitted_changes": has_uncommitted,
+            "latest_snapshot_created_at": latest_snapshot.as_ref().map(|s| s.created_at.clone()),
+            "commits": commits,
+            "diff_against_latest": diff_value
+        }),
+    )
+}
+
+fn locate_node_across_volumes<'a>(
+    graphs: &'a [VolumeAttributionGraph],
+    path: &str,
+) -> Option<(&'a VolumeAttributionGraph, u32)> {
+    for graph in graphs {
+        if let Some(node_id) = graph.tree.find_node_by_path(path) {
+            return Some((graph, node_id));
+        }
+    }
+    None
+}
+
+fn serialize_decision(dec: Option<&AttributionDecision>) -> Value {
+    match dec {
+        Some(AttributionDecision::Attributed {
+            app_id,
+            app_name,
+            function_category,
+            role,
+            confidence,
+            source,
+            evidence,
+        }) => json!({
+            "kind": "attributed",
+            "app_id": app_id,
+            "app_name": app_name,
+            "function_category": function_category.id(),
+            "function_category_label": function_category.label(),
+            "role": role,
+            "role_label": role.label(),
+            "confidence": confidence,
+            "source": source,
+            "source_label": source.label(),
+            "evidence": evidence
+        }),
+        Some(AttributionDecision::NonApp {
+            category,
+            confidence,
+            reason,
+            associated_app,
+        }) => json!({
+            "kind": "non_app",
+            "category_id": category.id(),
+            "category_label": category.label(),
+            "confidence": confidence,
+            "reason": reason,
+            "associated_app": associated_app,
+            "cleanability_hint": category.cleanability_hint()
+        }),
+        Some(AttributionDecision::AccessDenied { reason }) => json!({
+            "kind": "access_denied",
+            "reason": reason
+        }),
+        None => json!({
+            "kind": "unknown"
+        }),
+    }
 }
