@@ -138,7 +138,20 @@ fn render_app_inspector(
                     })
                     .when(app.function_overridden, |el| {
                         el.child(badge_pill("用户手动分类", theme::ACCENT_EMERALD))
-                    }),
+                    })
+                    .when(
+                        app.attributed_bytes == 0
+                            && app
+                                .install_location
+                                .as_deref()
+                                .is_some_and(|loc| !std::path::Path::new(loc).exists()),
+                        |el| {
+                            el.child(badge_pill(
+                                "安装目录已失效（残留卸载项）",
+                                theme::ACCENT_ROSE,
+                            ))
+                        },
+                    ),
             )
             .child(
                 div()
