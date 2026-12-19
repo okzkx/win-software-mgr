@@ -1,6 +1,7 @@
 //! WinAtlas MCP（Model Context Protocol）本机 stdio 服务模块。
 
 pub mod protocol;
+pub mod resources_prompts;
 pub mod server;
 pub mod session;
 pub mod tools_catalog;
@@ -9,10 +10,30 @@ pub mod tools_organize;
 pub mod tools_readonly;
 
 use std::io::{self, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
 
 pub use server::McpServer;
 pub use session::McpSession;
+
+/// 生成适用于 Agy（Antigravity）及其他标准本地 MCP 客户端的 stdio 配置 JSON 片段
+/// （通过 serde_json 严格转义含中文或空格的 Windows 路径，绝不改动用户本机配置文件）
+pub fn build_mcp_config_snippet(exe_path: &Path) -> Value {
+    let exe_str = exe_path
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .to_string();
+    json!({
+        "mcpServers": {
+            "winatlas": {
+                "command": exe_str,
+                "args": ["--mcp"],
+                "description": "WinAtlas（视界清册）本机 Windows 软件与全盘文件归属分析、可撤销归档整理与 Windows 回收站安全清理 MCP 服务（无需管理员权限即可常规分析，绝不静默永久删除）"
+            }
+        }
+    })
+}
 
 /// 以标准 stdio 模式运行 MCP 服务器，直到标准输入关闭（EOF）优雅退出
 pub fn run_stdio_server(catalog_dir_override: Option<PathBuf>) -> io::Result<()> {
@@ -921,5 +942,82 @@ mod tests {
             log_res["structuredContent"]["items"][0]["target_path"],
             "Windows 回收站"
         );
+    }
+
+    #[test]
+    fn resources_and_prompts_endpoints_return_safety_policy_and_workflows() {
+        let tmp = TempDir::new().unwrap();
+        let mut server = McpServer::new(McpSession::new_with_dirs(
+            tmp.path().join("cat"),
+            tmp.path().join("cache"),
+        ));
+
+        let send = |srv: &mut McpServer, method: &str, params: Value| -> Value {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": method,
+                "params": params
+            })
+            .to_string();
+            let resp = srv.handle_raw_line(&req).unwrap();
+            assert!(resp.error.is_none(), "unexpected error: {:?}", resp.error);
+            resp.result.unwrap()
+        };
+
+        let r_list = send(&mut server, "resources/list", json!({}));
+        assert_eq!(r_list["resources"].as_array().unwrap().len(), 2);
+
+        let policy = send(
+            &mut server,
+            "resources/read",
+            json!({ "uri": "winatlas://guide/safety-policy" }),
+        );
+        assert!(
+            policy["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Windows 回收站")
+        );
+
+        let summary = send(
+            &mut server,
+            "resources/read",
+            json!({ "uri": "winatlas://status/summary" }),
+        );
+        let summary_json: Value =
+            serde_json::from_str(summary["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(summary_json["session_scan"]["has_report"], false);
+
+        let p_list = send(&mut server, "prompts/list", json!({}));
+        assert_eq!(p_list["prompts"].as_array().unwrap().len(), 3);
+
+        let p_get = send(
+            &mut server,
+            "prompts/get",
+            json!({
+                "name": "smart_organize_folder",
+                "arguments": { "target_folder": r"D:\Downloads" }
+            }),
+        );
+        assert!(
+            p_get["messages"][0]["content"]["text"]
+                .as_str()
+                .unwrap()
+                .contains(r"D:\Downloads")
+        );
+    }
+
+    #[test]
+    fn mcp_config_snippet_escapes_spaces_and_chinese_paths_validly() {
+        let path = Path::new(r"D:\我的 工具\Win Atlas\win-software-mgr.exe");
+        let snippet = build_mcp_config_snippet(path);
+        let serialized = serde_json::to_string_pretty(&snippet).unwrap();
+        let reparsed: Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(
+            reparsed["mcpServers"]["winatlas"]["command"],
+            r"D:\我的 工具\Win Atlas\win-software-mgr.exe"
+        );
+        assert_eq!(reparsed["mcpServers"]["winatlas"]["args"], json!(["--mcp"]));
     }
 }

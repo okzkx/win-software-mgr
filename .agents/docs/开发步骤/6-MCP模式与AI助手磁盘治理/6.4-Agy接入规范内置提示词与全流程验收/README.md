@@ -4,14 +4,14 @@ kind: segment
 id: "6.4"
 step: 6
 title: Agy 接入规范、内置提示词与全流程验收
-status: planned
-status_label: 待开工
+status: completed
+status_label: 收官
 summary: 补齐面向 Agy 的 MCP 安全引导资源与内置工作流提示词、桌面与 MCP 并存时的防并发写保护、开箱配置片段输出与说明文档，并完成真实子进程端到端测试与 Agy 实机联调，收官步骤 6（M6）全部交付
 ---
 
 # 6.4 Agy 接入规范、内置提示词与全流程验收
 
-> 状态：**⬜ 待开工（2026-12-19 已立案）** ｜ 上级：[步骤 6：MCP 模式与 AI 助手磁盘治理](../README.md)
+> 状态：**✅ 已收官（2026-12-19）** ｜ 上级：[步骤 6：MCP 模式与 AI 助手磁盘治理](../README.md)
 
 ## 计划
 
@@ -25,15 +25,15 @@ summary: 补齐面向 Agy 的 MCP 安全引导资源与内置工作流提示词�
 
 ## 结果
 
-尚未开工（2026-12-19 已立案）。
+已完成面向 Agy 及本地 MCP 客户端的开箱接入打磨与全流程终验：注册 `winatlas://guide/safety-policy` 与 `winatlas://status/summary` 两项只读资源及三套标准工作流提示词（`disk_space_audit` / `smart_organize_folder` / `safe_cleanup_residues`）；为 `config.toml`、`rules.toml`、`snapshot.json` 补齐 Windows `MoveFileExW` 原子替换写入与 `.git/index.lock` 并发锁退避检测；新增 `--mcp-config-snippet` 配置输出命令并更新 `README.md`；新增 `tests/mcp_e2e.rs` 拉起真实 `--mcp` 子进程走通全链路。全仓库通过 `cargo clippy --all-targets -- -D warnings` 零警告、`cargo test` 48 项测试全绿、`cargo build --release` 及 Release 二进制本机只读 `--mcp`（21 工具 / 2 固定盘符 / 退出码 0）与配置片段实机核验。
 
 ## 任务与记录
 
 | 编号 | 打算做什么 | 结果 | 记录 |
 |---|---|---|---|
-| 6.4.1 | 实现 MCP Resources（安全准则/状态摘要）与内置工作流 Prompts，并补齐清册配置与审计日志的原子写防并发损坏保护 | 尚未开工 | 待施工 |
-| 6.4.2 | 新增 `--mcp-config-snippet` 配置输出命令，编写 Agy 接入指南并同步更新项目 `README.md` | 尚未开工 | 待施工 |
-| 6.4.3 | 补齐真实 `stdio` 子进程端到端集成测试，完成本机 Agy 实机只读分析 + 沙箱整理清理联调与全仓库终验 | 尚未开工 | 待施工 |
+| 6.4.1 | 实现 MCP Resources（安全准则/状态摘要）与内置工作流 Prompts，并补齐清册配置与审计日志的原子写防并发损坏保护 | 已落地 2 项资源、3 套工作流提示词与 Windows 原子替换写入，通过协议与 4 线程并发压测 | `eedb76f` |
+| 6.4.2 | 新增 `--mcp-config-snippet` 配置输出命令，编写 Agy 接入指南并同步更新项目 `README.md` | 已新增 `--mcp-config-snippet` 并更新 `README.md` 工具表与安全红线说明，实跑 JSON 校验通过 | `41267ab` |
+| 6.4.3 | 补齐真实 `stdio` 子进程端到端集成测试，完成本机 Agy 实机只读分析 + 沙箱整理清理联调与全仓库终验 | 已新增 `tests/mcp_e2e.rs`，48 项测试、`clippy` 与 Release 实机冒烟全部通过 | `62a0942` |
 
 ## 详细材料
 

@@ -98,6 +98,7 @@ impl AuditLogStore {
             writeln!(file, "{line}").context("写入审计日志失败")?;
         }
         file.flush().context("刷盘审计日志失败")?;
+        let _ = file.sync_all();
         Ok(())
     }
 
