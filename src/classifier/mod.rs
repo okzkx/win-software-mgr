@@ -2,6 +2,7 @@
 
 pub mod attribution;
 pub mod boundary;
+pub mod convergence;
 pub mod fingerprint;
 pub mod function_classifier;
 pub mod non_app;
