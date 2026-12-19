@@ -3,6 +3,7 @@
 pub mod anchors;
 pub mod appx;
 pub mod filesystem;
+pub mod game_launchers;
 pub mod msi;
 pub mod portable_git;
 pub mod services_startup;
@@ -24,6 +25,7 @@ use crate::model::{
 };
 use crate::scanner::anchors::{AuthorityAnchor, AuthorityAnchorSet, AuthorityAnchorSource};
 use crate::scanner::appx::{AppxPackageRecord, discover_appx_packages};
+use crate::scanner::game_launchers::{GameLauncherEntry, discover_game_launcher_entries};
 use crate::scanner::msi::{apply_msi_anchors, discover_msi_anchors};
 use crate::scanner::filesystem::{
     build_scan_roots, scan_additional_install_dirs, scan_file_units_with_exclusions,
@@ -47,6 +49,7 @@ pub fn run_full_scan(config: &ScanScopeConfig, rules: &UserRules) -> ScanReport 
     let shortcuts = collect_standard_shortcuts(config);
     let pkg_apps = discover_package_manager_apps();
     let steam_manifests = discover_steam_manifests();
+    let game_launcher_entries = discover_game_launcher_entries();
     let appx_packages = discover_appx_packages();
     let msi_result = discover_msi_anchors();
     let services_startup = discover_services_and_startup();
@@ -60,6 +63,7 @@ pub fn run_full_scan(config: &ScanScopeConfig, rules: &UserRules) -> ScanReport 
             shortcuts: &shortcuts,
             pkg_apps,
             steam_manifests: &steam_manifests,
+            game_launcher_entries: &game_launcher_entries,
             appx_packages: &appx_packages,
             services_startup: &services_startup,
         },
@@ -170,6 +174,7 @@ struct DiscoveryInputs<'a> {
     shortcuts: &'a [ResolvedShortcut],
     pkg_apps: Vec<portable_git::PackageManagerApp>,
     steam_manifests: &'a HashMap<String, SteamAppManifest>,
+    game_launcher_entries: &'a [GameLauncherEntry],
     appx_packages: &'a [AppxPackageRecord],
     services_startup: &'a [ServiceOrStartupEntry],
 }
@@ -184,6 +189,7 @@ fn build_canonical_apps(
         shortcuts,
         pkg_apps,
         steam_manifests,
+        game_launcher_entries,
         appx_packages,
         services_startup,
     } = inputs;
@@ -352,6 +358,56 @@ fn build_canonical_apps(
             shortcuts: Vec::new(),
             identity_tokens: Vec::new(),
             git_info: None,
+        });
+    }
+
+    // 合并 Epic / WeGame / HoYoPlay / 战网跨盘游戏清单，并登记高置信度锚点
+    for game in game_launcher_entries {
+        let dir_key = normalize_path_ref(&game.install_dir);
+        let existing_match = by_key.values().find(|app| {
+            app.install_location
+                .as_deref()
+                .is_some_and(|loc| normalize_path_key(loc) == dir_key)
+        });
+        let (target_id, target_name) = if let Some(app) = existing_match {
+            (app.id.clone(), app.name.clone())
+        } else {
+            let id = format!("{}-{}", game.platform.id_prefix(), slugify_id(&game.game_id));
+            let exe = game.executable.clone().or_else(|| {
+                find_primary_executable(&game.install_dir, &game.name)
+            });
+            let entry = by_key.entry(id.clone()).or_insert_with(|| AppRecord {
+                id: id.clone(),
+                name: game.name.clone(),
+                version: None,
+                publisher: Some(game.platform.label().to_string()),
+                install_source: InstallSource::RegistrySystem,
+                function_category: FunctionCategory::Gaming,
+                function_overridden: false,
+                function_reason: format!("来自 {} 本地游戏清单", game.platform.label()),
+                install_location: Some(game.install_dir.to_string_lossy().into_owned()),
+                executable_path: exe.map(|p| p.to_string_lossy().into_owned()),
+                uninstall_command: None,
+                install_date: None,
+                estimated_registry_bytes: game.estimated_bytes,
+                attributed_bytes: 0,
+                attributed_file_count: 0,
+                attributed_unit_ids: Vec::new(),
+                role_bytes: Default::default(),
+                shortcuts: Vec::new(),
+                identity_tokens: Vec::new(),
+                git_info: None,
+            });
+            (entry.id.clone(), entry.name.clone())
+        };
+        anchors.insert_anchor(AuthorityAnchor {
+            path_key: dir_key,
+            app_id_hint: target_id,
+            app_name: target_name,
+            source: AuthorityAnchorSource::GameLauncherManifest,
+            role: AttributionRole::InstallFiles,
+            confidence: 97,
+            detail: format!("{} 清单锚点（{}）", game.platform.label(), game.name),
         });
     }
 
