@@ -600,6 +600,9 @@ pub struct UserRules {
     /// app_id -> 用户备注
     #[serde(default)]
     pub app_notes: BTreeMap<String, String>,
+    /// 用户声明为“多应用容器目录”的规范化小写路径列表（阻止自下而上继续合并内部软件）
+    #[serde(default)]
+    pub container_directories: Vec<String>,
 }
 
 /// 按功能汇总统计
