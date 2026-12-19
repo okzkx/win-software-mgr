@@ -8,6 +8,7 @@ use crate::mcp::protocol::{
     JsonRpcRequest, JsonRpcResponse, ToolCallResult, ToolDefinition, error_codes,
     negotiate_protocol_version,
 };
+use crate::mcp::resources_prompts;
 use crate::mcp::session::McpSession;
 use crate::mcp::tools_catalog::{catalog_tool_definitions, dispatch_catalog_tool};
 use crate::mcp::tools_cleanup::{cleanup_tool_definitions, dispatch_cleanup_tool};
@@ -125,6 +126,10 @@ impl McpServer {
                 JsonRpcResponse::ok(id, json!({ "tools": tools }))
             }
             "tools/call" => self.handle_tools_call(id, params),
+            "resources/list" => JsonRpcResponse::ok(id, resources_prompts::list_resources()),
+            "resources/read" => self.handle_resources_read(id, params),
+            "prompts/list" => JsonRpcResponse::ok(id, resources_prompts::list_prompts()),
+            "prompts/get" => self.handle_prompts_get(id, params),
             _ => JsonRpcResponse::err(
                 id,
                 error_codes::METHOD_NOT_FOUND,
@@ -148,6 +153,13 @@ impl McpServer {
                 "protocolVersion": negotiated,
                 "capabilities": {
                     "tools": {
+                        "listChanged": false
+                    },
+                    "resources": {
+                        "subscribe": false,
+                        "listChanged": false
+                    },
+                    "prompts": {
                         "listChanged": false
                     }
                 },
@@ -198,6 +210,45 @@ impl McpServer {
                 format!("未知工具: {name}"),
                 None,
             ),
+        }
+    }
+
+    fn handle_resources_read(&self, id: Value, params: Option<Value>) -> JsonRpcResponse {
+        let Some(uri) = params
+            .as_ref()
+            .and_then(|v| v.get("uri"))
+            .and_then(Value::as_str)
+        else {
+            return JsonRpcResponse::err(
+                id,
+                error_codes::INVALID_PARAMS,
+                "resources/read 缺少必填字段 uri",
+                None,
+            );
+        };
+        match resources_prompts::read_resource(&self.session, uri) {
+            Ok(val) => JsonRpcResponse::ok(id, val),
+            Err(msg) => JsonRpcResponse::err(id, error_codes::INVALID_PARAMS, msg, None),
+        }
+    }
+
+    fn handle_prompts_get(&self, id: Value, params: Option<Value>) -> JsonRpcResponse {
+        let Some(name) = params
+            .as_ref()
+            .and_then(|v| v.get("name"))
+            .and_then(Value::as_str)
+        else {
+            return JsonRpcResponse::err(
+                id,
+                error_codes::INVALID_PARAMS,
+                "prompts/get 缺少必填字段 name",
+                None,
+            );
+        };
+        let args = params.as_ref().and_then(|v| v.get("arguments"));
+        match resources_prompts::get_prompt(name, args) {
+            Ok(val) => JsonRpcResponse::ok(id, val),
+            Err(msg) => JsonRpcResponse::err(id, error_codes::INVALID_PARAMS, msg, None),
         }
     }
 

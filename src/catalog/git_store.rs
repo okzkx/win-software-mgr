@@ -1,8 +1,11 @@
 //! 本地 Git 资产清册存储：用独立 Git 仓库保存扫描范围、用户分类规则与历史软件快照，支持提交历史与差异对比。
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::Local;
@@ -125,7 +128,7 @@ impl GitCatalogStore {
 
     pub fn save_config(&self, config: &ScanScopeConfig) -> Result<()> {
         let text = toml::to_string_pretty(config).context("序列化扫描配置失败")?;
-        std::fs::write(self.config_path(), text.as_bytes()).context("写入 config.toml 失败")
+        atomic_write_bytes(&self.config_path(), text.as_bytes()).context("原子写入 config.toml 失败")
     }
 
     pub fn load_rules(&self) -> UserRules {
@@ -137,7 +140,7 @@ impl GitCatalogStore {
 
     pub fn save_rules(&self, rules: &UserRules) -> Result<()> {
         let text = toml::to_string_pretty(rules).context("序列化用户规则失败")?;
-        std::fs::write(self.rules_path(), text.as_bytes()).context("写入 rules.toml 失败")
+        atomic_write_bytes(&self.rules_path(), text.as_bytes()).context("原子写入 rules.toml 失败")
     }
 
     pub fn load_latest_snapshot(&self) -> Option<CatalogSnapshot> {
@@ -214,7 +217,8 @@ impl GitCatalogStore {
 
         let snapshot = build_snapshot_from_report(report);
         let json = serde_json::to_string_pretty(&snapshot).context("序列化快照 JSON 失败")?;
-        std::fs::write(self.snapshot_path(), json.as_bytes()).context("写入 snapshot.json 失败")?;
+        atomic_write_bytes(&self.snapshot_path(), json.as_bytes())
+            .context("原子写入 snapshot.json 失败")?;
 
         let default_msg = format!(
             "snapshot: {} 个应用 · 已归属 {} · 非应用 {}",
@@ -236,20 +240,39 @@ impl GitCatalogStore {
             });
         }
 
+        // 等待可能正在进行的桌面端/MCP 进程 Git 操作释放 index.lock（最多重试 3 次，不粗暴删锁）
+        let lock_file = self.root_dir.join(".git").join("index.lock");
+        for attempt in 0..3 {
+            if !lock_file.exists() {
+                break;
+            }
+            if attempt == 2 {
+                bail!(
+                    "本地清册 Git 仓库当前被另一进程锁定（存在 .git/index.lock），请等待片刻后重试，避免并发写冲突"
+                );
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+
         let add_out = self
             .git_command()
             .args(["add", "config.toml", "rules.toml", "snapshot.json"])
             .output()
             .context("执行 git add 失败")?;
         if !add_out.status.success() {
-            bail!(
-                "git add 失败: {}",
-                String::from_utf8_lossy(&add_out.stderr)
-            );
+            let err_text = String::from_utf8_lossy(&add_out.stderr);
+            if err_text.contains("index.lock") {
+                bail!("本地清册 Git 仓库正被其他进程写入锁定，请稍后重试（{err_text}）");
+            }
+            bail!("git add 失败: {err_text}");
         }
 
-        // 通过 UTF-8 无 BOM 临时文件传递中文提交说明，规避 Windows 命令行编码损坏
-        let msg_file = self.root_dir.join(".git").join("WINATLAS_COMMIT_MSG");
+        // 通过 UTF-8 无 BOM 独立临时文件传递中文提交说明，规避并发覆盖与 Windows 编码损坏
+        let msg_seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let msg_file = self
+            .root_dir
+            .join(".git")
+            .join(format!("WINATLAS_COMMIT_MSG_{}_{}", std::process::id(), msg_seq));
         std::fs::write(&msg_file, message.as_bytes()).context("写入临时提交说明文件失败")?;
 
         let commit_out = self
@@ -261,10 +284,11 @@ impl GitCatalogStore {
         let _ = std::fs::remove_file(&msg_file);
 
         if !commit_out.status.success() {
-            bail!(
-                "git commit 失败: {}",
-                String::from_utf8_lossy(&commit_out.stderr)
-            );
+            let err_text = String::from_utf8_lossy(&commit_out.stderr);
+            if err_text.contains("index.lock") {
+                bail!("本地清册 Git 仓库正被其他进程写入锁定，请稍后重试（{err_text}）");
+            }
+            bail!("git commit 失败: {err_text}");
         }
 
         let latest = self.list_commits(1).into_iter().next().unwrap_or(GitCommitEntry {
@@ -525,4 +549,129 @@ fn is_git_installed() -> bool {
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 原子写入文件：先写入同目录临时文件并刷盘，再通过原子替换落位，防止桌面端与 MCP 并存时写坏配置
+pub fn atomic_write_bytes(target_path: &Path, data: &[u8]) -> Result<()> {
+    let parent = target_path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("目标文件缺少父目录: {}", target_path.display()))?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("创建父目录失败: {}", parent.display()))?;
+
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = target_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let tmp_path = parent.join(format!(
+        ".{file_name}.winatlas_{}_{}.tmp",
+        std::process::id(),
+        seq
+    ));
+
+    {
+        let mut f = std::fs::File::create(&tmp_path)
+            .with_context(|| format!("创建原子临时文件失败: {}", tmp_path.display()))?;
+        f.write_all(data)
+            .with_context(|| format!("写入原子临时文件失败: {}", tmp_path.display()))?;
+        f.sync_all()
+            .with_context(|| format!("刷盘原子临时文件失败: {}", tmp_path.display()))?;
+    }
+
+    if let Err(err) = replace_file_atomic(&tmp_path, target_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn replace_file_atomic(tmp_path: &Path, target_path: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    use windows::core::PCWSTR;
+
+    let src_w: Vec<u16> = tmp_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let dst_w: Vec<u16> = target_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // 针对双进程瞬时读锁做短暂重试（最多 5 次）
+    let mut last_err = None;
+    for attempt in 0..5 {
+        let res = unsafe {
+            MoveFileExW(
+                PCWSTR(src_w.as_ptr()),
+                PCWSTR(dst_w.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        match res {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 4 {
+                    std::thread::sleep(Duration::from_millis(30 * (attempt + 1) as u64));
+                }
+            }
+        }
+    }
+
+    bail!(
+        "原子替换文件 {} 失败（可能被其他进程持续锁定）: {:?}",
+        target_path.display(),
+        last_err
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+fn replace_file_atomic(tmp_path: &Path, target_path: &Path) -> Result<()> {
+    std::fs::rename(tmp_path, target_path)
+        .with_context(|| format!("原子替换文件 {} 失败", target_path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn concurrent_atomic_writes_never_corrupt_toml_files() {
+        let tmp = TempDir::new().unwrap();
+        let store = GitCatalogStore::open(tmp.path().to_path_buf()).unwrap();
+
+        std::thread::scope(|s| {
+            for worker in 0..4 {
+                let st = store.clone();
+                s.spawn(move || {
+                    for iter in 0..15 {
+                        let cfg = ScanScopeConfig {
+                            max_walk_depth: 8 + worker + (iter % 3),
+                            full_scan_drives: vec![format!("{}:\\", (b'C' + (worker as u8)) as char)],
+                            ..Default::default()
+                        };
+                        st.save_config(&cfg).unwrap();
+
+                        let loaded = st.load_config();
+                        assert!(loaded.max_walk_depth >= 8);
+                        assert_eq!(loaded.full_scan_drives.len(), 1);
+                    }
+                });
+            }
+        });
+
+        let final_text = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
+        assert!(toml::from_str::<ScanScopeConfig>(&final_text).is_ok());
+    }
 }

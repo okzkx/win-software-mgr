@@ -1,6 +1,7 @@
 //! WinAtlas MCP（Model Context Protocol）本机 stdio 服务模块。
 
 pub mod protocol;
+pub mod resources_prompts;
 pub mod server;
 pub mod session;
 pub mod tools_catalog;
@@ -920,6 +921,70 @@ mod tests {
         assert_eq!(
             log_res["structuredContent"]["items"][0]["target_path"],
             "Windows 回收站"
+        );
+    }
+
+    #[test]
+    fn resources_and_prompts_endpoints_return_safety_policy_and_workflows() {
+        let tmp = TempDir::new().unwrap();
+        let mut server = McpServer::new(McpSession::new_with_dirs(
+            tmp.path().join("cat"),
+            tmp.path().join("cache"),
+        ));
+
+        let send = |srv: &mut McpServer, method: &str, params: Value| -> Value {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": method,
+                "params": params
+            })
+            .to_string();
+            let resp = srv.handle_raw_line(&req).unwrap();
+            assert!(resp.error.is_none(), "unexpected error: {:?}", resp.error);
+            resp.result.unwrap()
+        };
+
+        let r_list = send(&mut server, "resources/list", json!({}));
+        assert_eq!(r_list["resources"].as_array().unwrap().len(), 2);
+
+        let policy = send(
+            &mut server,
+            "resources/read",
+            json!({ "uri": "winatlas://guide/safety-policy" }),
+        );
+        assert!(
+            policy["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Windows 回收站")
+        );
+
+        let summary = send(
+            &mut server,
+            "resources/read",
+            json!({ "uri": "winatlas://status/summary" }),
+        );
+        let summary_json: Value =
+            serde_json::from_str(summary["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(summary_json["session_scan"]["has_report"], false);
+
+        let p_list = send(&mut server, "prompts/list", json!({}));
+        assert_eq!(p_list["prompts"].as_array().unwrap().len(), 3);
+
+        let p_get = send(
+            &mut server,
+            "prompts/get",
+            json!({
+                "name": "smart_organize_folder",
+                "arguments": { "target_folder": r"D:\Downloads" }
+            }),
+        );
+        assert!(
+            p_get["messages"][0]["content"]["text"]
+                .as_str()
+                .unwrap()
+                .contains(r"D:\Downloads")
         );
     }
 }
