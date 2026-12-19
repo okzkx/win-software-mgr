@@ -1,0 +1,948 @@
+//! 右侧详情检视面板：展示应用全部归属文件/功能改判，或文件单元归属证据、最大文件样本与手动改归属操作。
+
+use gpui::{AnyElement, Context, div, prelude::*, px, rgb};
+
+use crate::format::{
+    format_bytes, format_count, format_timestamp, normalize_path_key, tokenize_identifier,
+};
+use crate::model::{
+    AppRecord, FileOwnership, FileUnit, FunctionCategory, NonAppCategory, ScanReport, UserRules,
+};
+use crate::ui::app_view::WinAtlasApp;
+use crate::ui::{SelectedTarget, badge_pill, color_alpha, color_dot, micro_bar, theme};
+
+pub fn render_inspector(
+    report: Option<&ScanReport>,
+    selected_target: Option<&SelectedTarget>,
+    rules: &UserRules,
+    cx: &mut Context<WinAtlasApp>,
+) -> AnyElement {
+    let Some(report) = report else {
+        return empty_inspector("正在等待首次扫描完成...", "扫描完成后点击左侧任意应用或文件单元，即可在此查看归属证据并调整分类。");
+    };
+
+    let Some(target) = selected_target else {
+        return empty_inspector(
+            "选择任意应用或文件查看详情",
+            "• 点击应用：查看其主程序、用户数据、缓存、安装包分布，并可一键调整功能分类。\n• 点击非应用文件或目录：查看判定依据、内部大文件样本，并可手动归属到已有应用或切换非应用分类。",
+        );
+    };
+
+    match target {
+        SelectedTarget::App(app_id) => {
+            if let Some(app) = report.app_by_id(app_id) {
+                render_app_inspector(app, report, cx)
+            } else {
+                empty_inspector("未找到对应应用", "请重新选择列表中的应用条目。")
+            }
+        }
+        SelectedTarget::FileUnit(unit_id) => {
+            if let Some(unit) = report.unit_by_id(unit_id) {
+                render_unit_inspector(unit, report, rules, cx)
+            } else {
+                empty_inspector("未找到对应文件单元", "请重新选择列表中的文件或目录单元。")
+            }
+        }
+    }
+}
+
+fn empty_inspector(title: &str, body: &str) -> AnyElement {
+    div()
+        .w(px(380.0))
+        .flex_none()
+        .h_full()
+        .bg(rgb(theme::BG_SIDEBAR))
+        .border_l_1()
+        .border_color(rgb(theme::BORDER_SUBTLE))
+        .p(px(20.0))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(10.0))
+        .child(
+            div()
+                .text_size(px(14.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(theme::TEXT_PRIMARY))
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .line_height(px(19.0))
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child(body.to_string()),
+        )
+        .into_any_element()
+}
+
+fn render_app_inspector(
+    app: &AppRecord,
+    report: &ScanReport,
+    cx: &mut Context<WinAtlasApp>,
+) -> AnyElement {
+    let app_id_for_reset = app.id.clone();
+    let open_path = app
+        .install_location
+        .clone()
+        .or_else(|| app.executable_path.clone());
+    let launch_exe = app.executable_path.clone();
+
+    let owned_units: Vec<&FileUnit> = app
+        .attributed_unit_ids
+        .iter()
+        .filter_map(|uid| report.unit_by_id(uid))
+        .collect();
+
+    let max_role_bytes = app.role_bytes.values().copied().max().unwrap_or(1).max(1);
+
+    let mut content = div()
+        .w_full()
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0));
+
+    // 标题与基础元信息
+    content = content.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(color_dot(app.function_category.accent_hex(), 10.0))
+                    .child(
+                        div()
+                            .text_size(px(16.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .child(app.name.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .child(badge_pill(
+                        app.function_category.label(),
+                        app.function_category.accent_hex(),
+                    ))
+                    .child(badge_pill(app.install_source.label(), 0x64748B))
+                    .when_some(app.version.clone(), |el, v| {
+                        el.child(badge_pill(format!("v{v}"), 0x475569))
+                    })
+                    .when(app.function_overridden, |el| {
+                        el.child(badge_pill("用户手动分类", theme::ACCENT_EMERALD))
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(format!(
+                        "发行商：{} · 分类依据：{}",
+                        app.publisher.as_deref().unwrap_or("未知"),
+                        app.function_reason
+                    )),
+            )
+            .when_some(app.install_location.clone(), |el, loc| {
+                el.child(
+                    div()
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(loc),
+                )
+            }),
+    );
+
+    // 快捷操作按钮条
+    content = content.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.0))
+            .when_some(open_path, |el, path| {
+                el.child(
+                    div()
+                        .id("insp-open-app-dir")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(theme::ACCENT_COBALT))
+                        .hover(|s| s.opacity(0.9))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme::TEXT_ON_PRIMARY))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.reveal_path(&path, cx);
+                        }))
+                        .child("打开安装目录"),
+                )
+            })
+            .when_some(launch_exe, |el, exe| {
+                el.child(
+                    div()
+                        .id("insp-launch-app")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(theme::BG_CARD))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_STRONG))
+                        .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.launch_app_exe(&exe, cx);
+                        }))
+                        .child("启动程序"),
+                )
+            })
+            .when(app.function_overridden, |el| {
+                el.child(
+                    div()
+                        .id("insp-reset-func")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(theme::BG_CARD))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.clear_app_function_override(&app_id_for_reset, cx);
+                        }))
+                        .child("恢复自动分类"),
+                )
+            }),
+    );
+
+    // 占用总览卡片
+    content = content.child(
+        div()
+            .p(px(12.0))
+            .rounded(px(7.0))
+            .bg(rgb(theme::BG_PANEL))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("归属磁盘占用"),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::FONT_MONO)
+                            .text_size(px(15.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .child(format_bytes(app.display_bytes())),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child(format!(
+                        "共关联 {} 个目录/文件单元 · {} 个文件{}",
+                        app.attributed_unit_ids.len(),
+                        format_count(app.attributed_file_count),
+                        app.estimated_registry_bytes
+                            .map(|b| format!(" · 注册表估算 {}", format_bytes(b)))
+                            .unwrap_or_default()
+                    )),
+            )
+            .children(app.role_bytes.iter().map(|(&role, &bytes)| {
+                let ratio = bytes as f32 / max_role_bytes as f32;
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .pt(px(2.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(color_dot(role.accent_hex(), 6.5))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child(role.label()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(micro_bar(ratio, role.accent_hex(), 72.0))
+                            .child(
+                                div()
+                                    .w(px(68.0))
+                                    .text_right()
+                                    .font_family(theme::FONT_MONO)
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child(format_bytes(bytes)),
+                            ),
+                    )
+            })),
+    );
+
+    // 调整功能分类（12 类一键切换）
+    content = content.child(
+        div()
+            .p(px(12.0))
+            .rounded(px(7.0))
+            .bg(rgb(theme::BG_PANEL))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child("调整功能分类（点击立即生效并写入规则）"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(5.0))
+                    .children(FunctionCategory::ALL.iter().enumerate().map(|(idx, &cat)| {
+                        let active = app.function_category == cat;
+                        let app_id_clone = app.id.clone();
+                        div()
+                            .id(("reassign-func", idx))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .bg(if active {
+                                color_alpha(cat.accent_hex(), 0x35)
+                            } else {
+                                rgb(theme::BG_CARD).into()
+                            })
+                            .border_1()
+                            .border_color(if active {
+                                rgb(cat.accent_hex())
+                            } else {
+                                rgb(theme::BORDER_SUBTLE)
+                            })
+                            .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                            .text_size(px(11.0))
+                            .text_color(if active {
+                                rgb(theme::TEXT_PRIMARY)
+                            } else {
+                                rgb(theme::TEXT_SECONDARY)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.override_app_function(&app_id_clone, cat, cx);
+                            }))
+                            .child(cat.short_label())
+                    })),
+            ),
+    );
+
+    // 归属于此应用的全部磁盘目录与文件单元
+    content = content.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child(format!("归属于本应用的目录与文件 ({})", owned_units.len())),
+            )
+            .when(owned_units.is_empty(), |el| {
+                el.child(
+                    div()
+                        .p(px(10.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(theme::BG_PANEL))
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("暂未在已启用扫描根中匹配到该应用的独立目录（可能位于未添加的盘符，可在“Git 快照与范围”中添加自定义扫描目录）。"),
+                )
+            })
+            .children(owned_units.into_iter().enumerate().map(|(idx, unit)| {
+                let unit_id = unit.id.clone();
+                let unit_path = unit.path.clone();
+                let (role_label, role_hex, confidence, evidence) = match &unit.ownership {
+                    FileOwnership::Attributed {
+                        role,
+                        confidence,
+                        evidence,
+                        ..
+                    } => (role.label(), role.accent_hex(), *confidence, evidence.clone()),
+                    FileOwnership::NonApp { .. } => ("未归属", 0x64748B, 0, String::new()),
+                };
+                div()
+                    .id(("insp-owned-unit", idx))
+                    .p(px(9.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(theme::BG_CARD))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_target(SelectedTarget::FileUnit(unit_id.clone()), cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(badge_pill(role_label, role_hex))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(rgb(theme::TEXT_PRIMARY))
+                                            .truncate()
+                                            .child(unit.name.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_family(theme::FONT_MONO)
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child(format_bytes(unit.size_bytes)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .truncate()
+                                    .child(format!("{confidence}% · {evidence}")),
+                            )
+                            .child(
+                                div()
+                                    .id(("insp-locate-owned", idx))
+                                    .flex_none()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(theme::ACCENT_CERULEAN))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.reveal_path(&unit_path, cx);
+                                    }))
+                                    .child("定位"),
+                            ),
+                    )
+            })),
+    );
+
+    div()
+        .id("inspector-app-scroll")
+        .w(px(380.0))
+        .flex_none()
+        .h_full()
+        .bg(rgb(theme::BG_SIDEBAR))
+        .border_l_1()
+        .border_color(rgb(theme::BORDER_SUBTLE))
+        .overflow_y_scroll()
+        .child(content)
+        .into_any_element()
+}
+
+fn render_unit_inspector(
+    unit: &FileUnit,
+    report: &ScanReport,
+    rules: &UserRules,
+    cx: &mut Context<WinAtlasApp>,
+) -> AnyElement {
+    let unit_key = normalize_path_key(&unit.path);
+    let has_manual_override = rules.path_app_overrides.contains_key(&unit_key)
+        || rules.path_non_app_overrides.contains_key(&unit_key);
+    let path_for_reveal = unit.path.clone();
+    let path_for_clear = unit.path.clone();
+
+    let (accent_hex, owner_title, owner_desc, owner_hint, linked_app_id) = match &unit.ownership {
+        FileOwnership::Attributed {
+            app_id,
+            app_name,
+            function_category,
+            role,
+            confidence,
+            source,
+            evidence,
+        } => (
+            function_category.accent_hex(),
+            format!("已归属应用：{} ({})", app_name, role.label()),
+            format!(
+                "功能领域：{} · 置信度 {}% · 来源：{}",
+                function_category.label(),
+                confidence,
+                source.label()
+            ),
+            evidence.clone(),
+            Some(app_id.clone()),
+        ),
+        FileOwnership::NonApp {
+            category,
+            confidence,
+            reason,
+        } => (
+            category.accent_hex(),
+            format!("非应用分类：{}", category.label()),
+            format!("置信度 {}% · {}", confidence, reason),
+            category.cleanability_hint().to_string(),
+            None,
+        ),
+    };
+
+    // 为“手动归属到已有应用”挑选最相关的候选应用（先按词重合度，再补足空间最大的常用应用）
+    let candidate_apps = pick_candidate_apps_for_unit(unit, &report.apps);
+
+    let mut content = div()
+        .w_full()
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(13.0));
+
+    // 标题与路径信息
+    content = content.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(color_dot(accent_hex, 10.0))
+                    .child(
+                        div()
+                            .text_size(px(15.5))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .child(unit.name.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(5.0))
+                    .child(badge_pill(
+                        if unit.is_dir { "目录单元" } else { "独立文件" },
+                        0x64748B,
+                    ))
+                    .child(badge_pill(unit.root_label.clone(), 0x475569))
+                    .when(unit.git_info.is_some(), |el| {
+                        el.child(badge_pill("Git 仓库", theme::ACCENT_EMERALD))
+                    })
+                    .when(has_manual_override, |el| {
+                        el.child(badge_pill("手动规则", theme::ACCENT_EMERALD))
+                    }),
+            )
+            .child(
+                div()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child(unit.path.clone()),
+            )
+            .child(
+                div()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(format!(
+                        "{} · {} 文件 · {} 子目录 · 更新于 {}",
+                        format_bytes(unit.size_bytes),
+                        format_count(unit.file_count),
+                        format_count(unit.dir_count),
+                        format_timestamp(unit.modified_timestamp)
+                    )),
+            ),
+    );
+
+    // 快捷动作按钮
+    content = content.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .id("insp-reveal-unit")
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(theme::ACCENT_COBALT))
+                    .hover(|s| s.opacity(0.9))
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme::TEXT_ON_PRIMARY))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.reveal_path(&path_for_reveal, cx);
+                    }))
+                    .child("在资源管理器中定位"),
+            )
+            .when_some(linked_app_id, |el, app_id| {
+                el.child(
+                    div()
+                        .id("insp-goto-owner-app")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(theme::BG_CARD))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_STRONG))
+                        .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_target(SelectedTarget::App(app_id.clone()), cx);
+                        }))
+                        .child("查看所属应用"),
+                )
+            })
+            .when(has_manual_override, |el| {
+                el.child(
+                    div()
+                        .id("insp-clear-path-override")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(theme::BG_CARD))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.clear_path_override(&path_for_clear, cx);
+                        }))
+                        .child("恢复自动判定"),
+                )
+            }),
+    );
+
+    // 归属/分类依据卡片
+    content = content.child(
+        div()
+            .p(px(12.0))
+            .rounded(px(7.0))
+            .bg(rgb(theme::BG_PANEL))
+            .border_1()
+            .border_color(color_alpha(accent_hex, 0x66))
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child(owner_title),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(owner_desc),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(accent_hex))
+                    .child(owner_hint),
+            )
+            .when_some(unit.pe_product_name.clone(), |el, prod| {
+                el.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(format!(
+                            "PE 元数据：产品「{prod}」 · 厂商「{}」",
+                            unit.pe_company_name.as_deref().unwrap_or("未知")
+                        )),
+                )
+            })
+            .when_some(unit.git_info.clone(), |el, git| {
+                el.child(
+                    div()
+                        .pt(px(4.0))
+                        .border_t_1()
+                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .font_family(theme::FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(rgb(theme::ACCENT_EMERALD))
+                                .child(format!("Git 分支：{}", git.branch)),
+                        )
+                        .when_some(git.remote_url, |g, url| {
+                            g.child(
+                                div()
+                                    .font_family(theme::FONT_MONO)
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(format!("Origin: {url}")),
+                            )
+                        })
+                        .when_some(git.last_commit_summary, |g, msg| {
+                            g.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child(format!("最近提交：{msg}")),
+                            )
+                        }),
+                )
+            }),
+    );
+
+    // 改为任意非应用分类
+    let current_non_app = unit.non_app_category();
+    content = content.child(
+        div()
+            .p(px(12.0))
+            .rounded(px(7.0))
+            .bg(rgb(theme::BG_PANEL))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap(px(7.0))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child("改为非应用分类（自动保存规则）"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(5.0))
+                    .children(NonAppCategory::ALL.iter().enumerate().map(|(idx, &cat)| {
+                        let active = current_non_app == Some(cat);
+                        let path_clone = unit.path.clone();
+                        div()
+                            .id(("assign-nonapp", idx))
+                            .px(px(7.5))
+                            .py(px(3.5))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .bg(if active {
+                                color_alpha(cat.accent_hex(), 0x35)
+                            } else {
+                                rgb(theme::BG_CARD).into()
+                            })
+                            .border_1()
+                            .border_color(if active {
+                                rgb(cat.accent_hex())
+                            } else {
+                                rgb(theme::BORDER_SUBTLE)
+                            })
+                            .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                            .text_size(px(11.0))
+                            .text_color(if active {
+                                rgb(theme::TEXT_PRIMARY)
+                            } else {
+                                rgb(theme::TEXT_SECONDARY)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.override_path_non_app(&path_clone, cat, cx);
+                            }))
+                            .child(cat.short_label())
+                    })),
+            ),
+    );
+
+    // 手动归属到已有应用
+    if !candidate_apps.is_empty() {
+        let current_app_id = unit.attributed_app_id().map(str::to_string);
+        content = content.child(
+            div()
+                .p(px(12.0))
+                .rounded(px(7.0))
+                .bg(rgb(theme::BG_PANEL))
+                .border_1()
+                .border_color(rgb(theme::BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap(px(7.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .child("手动归属到指定应用"),
+                )
+                .child(div().flex().flex_wrap().gap(px(5.0)).children(
+                    candidate_apps.into_iter().enumerate().map(|(idx, app)| {
+                        let active = current_app_id.as_deref() == Some(app.id.as_str());
+                        let path_clone = unit.path.clone();
+                        let app_id_clone = app.id.clone();
+                        div()
+                            .id(("assign-to-app", idx))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .bg(if active {
+                                rgb(theme::BG_CARD_ACTIVE)
+                            } else {
+                                rgb(theme::BG_CARD)
+                            })
+                            .border_1()
+                            .border_color(if active {
+                                rgb(theme::ACCENT_CERULEAN)
+                            } else {
+                                rgb(theme::BORDER_SUBTLE)
+                            })
+                            .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.override_path_app(&path_clone, &app_id_clone, cx);
+                            }))
+                            .child(app.name.clone())
+                    }),
+                )),
+        );
+    }
+
+    // 扩展名分布与体积最大的代表文件样本
+    if !unit.extension_counts.is_empty() || !unit.top_files.is_empty() {
+        content = content.child(
+            div()
+                .p(px(12.0))
+                .rounded(px(7.0))
+                .bg(rgb(theme::BG_PANEL))
+                .border_1()
+                .border_color(rgb(theme::BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .child("内部文件构成与最大文件样本"),
+                )
+                .when(!unit.extension_counts.is_empty(), |el| {
+                    el.child(div().flex().flex_wrap().gap(px(5.0)).children(
+                        unit.extension_counts.iter().map(|(ext, cnt)| {
+                            badge_pill(format!(".{ext} ({cnt})"), theme::ACCENT_CERULEAN)
+                        }),
+                    ))
+                })
+                .children(unit.top_files.iter().map(|sample| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .py(px(2.0))
+                        .child(
+                            div()
+                                .font_family(theme::FONT_MONO)
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .truncate()
+                                .child(sample.relative_path.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_family(theme::FONT_MONO)
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme::TEXT_PRIMARY))
+                                .child(format_bytes(sample.size_bytes)),
+                        )
+                })),
+        );
+    }
+
+    div()
+        .id("inspector-unit-scroll")
+        .w(px(380.0))
+        .flex_none()
+        .h_full()
+        .bg(rgb(theme::BG_SIDEBAR))
+        .border_l_1()
+        .border_color(rgb(theme::BORDER_SUBTLE))
+        .overflow_y_scroll()
+        .child(content)
+        .into_any_element()
+}
+
+fn pick_candidate_apps_for_unit<'a>(unit: &FileUnit, apps: &'a [AppRecord]) -> Vec<&'a AppRecord> {
+    let unit_tokens = tokenize_identifier(&unit.name);
+    let mut scored: Vec<(usize, u64, &'a AppRecord)> = apps
+        .iter()
+        .map(|app| {
+            let mut overlap = 0usize;
+            for tok in &unit_tokens {
+                if tok.len() >= 2 && app.identity_tokens.iter().any(|t| t.contains(tok) || tok.contains(t)) {
+                    overlap += 1;
+                }
+            }
+            (overlap, app.display_bytes(), app)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    scored.into_iter().take(10).map(|(_, _, app)| app).collect()
+}
