@@ -1,5 +1,7 @@
 //! 扫描总控模块：聚合注册表、快捷方式、包管理器、便携目录与文件系统单元，再交给分类归属引擎。
 
+pub mod anchors;
+pub mod appx;
 pub mod filesystem;
 pub mod portable_git;
 pub mod shortcut_pe;
@@ -15,9 +17,11 @@ use chrono::Local;
 use crate::classifier;
 use crate::format::{normalize_path_key, normalize_path_ref, slugify_id, tokenize_identifier};
 use crate::model::{
-    AppRecord, FileUnit, FunctionCategory, InstallSource, ScanReport, ScanRootKind,
-    ScanScopeConfig, UserRules,
+    AppRecord, AttributionRole, FileUnit, FunctionCategory, InstallSource, ScanReport,
+    ScanRootKind, ScanScopeConfig, UserRules,
 };
+use crate::scanner::anchors::{AuthorityAnchor, AuthorityAnchorSet, AuthorityAnchorSource};
+use crate::scanner::appx::{AppxPackageRecord, discover_appx_packages};
 use crate::scanner::filesystem::{
     build_scan_roots, scan_additional_install_dirs, scan_file_units_with_exclusions,
 };
@@ -39,6 +43,8 @@ pub fn run_full_scan(config: &ScanScopeConfig, rules: &UserRules) -> ScanReport 
     let shortcuts = collect_standard_shortcuts(config);
     let pkg_apps = discover_package_manager_apps();
     let steam_manifests = discover_steam_manifests();
+    let appx_packages = discover_appx_packages();
+    let mut anchors = AuthorityAnchorSet::default();
 
     let mut apps = build_canonical_apps(
         raw_registry_apps,
@@ -46,6 +52,8 @@ pub fn run_full_scan(config: &ScanScopeConfig, rules: &UserRules) -> ScanReport 
         &shortcuts,
         pkg_apps,
         &steam_manifests,
+        &appx_packages,
+        &mut anchors,
     );
 
     // 收集所有已发现应用的有效安装目录以及 Steam common 根目录作为嵌套排除边界（避免启动器重复累加内部游戏大小）
@@ -152,6 +160,8 @@ fn build_canonical_apps(
     shortcuts: &[ResolvedShortcut],
     pkg_apps: Vec<portable_git::PackageManagerApp>,
     steam_manifests: &HashMap<String, SteamAppManifest>,
+    appx_packages: &[AppxPackageRecord],
+    anchors: &mut AuthorityAnchorSet,
 ) -> Vec<AppRecord> {
     let mut by_key: HashMap<String, AppRecord> = HashMap::new();
     let mut matched_steam_appids: HashSet<String> = HashSet::new();
@@ -319,6 +329,72 @@ fn build_canonical_apps(
             identity_tokens: Vec::new(),
             git_info: None,
         });
+    }
+
+    // 合并微软商店 AppX/MSIX 应用，并登记安装目录与 AppData\Local\Packages 沙箱锚点
+    for pkg in appx_packages {
+        if pkg.is_framework {
+            continue;
+        }
+        // 只收录有有效沙箱目录或非微软纯系统壳组件的应用，保持清册清爽准确
+        if pkg.sandbox_dir.is_none()
+            && pkg.package_name.starts_with("Microsoft.Windows.")
+        {
+            continue;
+        }
+        let id = format!("appx-{}", slugify_id(&pkg.package_name));
+        let entry = by_key.entry(id.clone()).or_insert_with(|| AppRecord {
+            id: id.clone(),
+            name: pkg.display_name.clone(),
+            version: pkg.version.clone(),
+            publisher: pkg.publisher.clone(),
+            install_source: InstallSource::StorePackage,
+            function_category: FunctionCategory::OtherApps,
+            function_overridden: false,
+            function_reason: String::new(),
+            install_location: pkg
+                .install_location
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            executable_path: None,
+            uninstall_command: None,
+            install_date: None,
+            estimated_registry_bytes: None,
+            attributed_bytes: 0,
+            attributed_file_count: 0,
+            attributed_unit_ids: Vec::new(),
+            role_bytes: Default::default(),
+            shortcuts: Vec::new(),
+            identity_tokens: Vec::new(),
+            git_info: None,
+        });
+        // 将 PackageFamilyName 写入身份令牌，方便直接匹配 Packages 沙箱目录
+        let family_low = pkg.package_family_name.to_ascii_lowercase();
+        if !entry.identity_tokens.contains(&family_low) {
+            entry.identity_tokens.push(family_low);
+        }
+        if let Some(install_dir) = &pkg.install_location {
+            anchors.insert_anchor(AuthorityAnchor {
+                path_key: install_dir.to_string_lossy().into_owned(),
+                app_id_hint: entry.id.clone(),
+                app_name: entry.name.clone(),
+                source: AuthorityAnchorSource::StorePackageInstall,
+                role: AttributionRole::InstallFiles,
+                confidence: 98,
+                detail: format!("AppX 包 {} 安装目录", pkg.package_family_name),
+            });
+        }
+        if let Some(sandbox) = &pkg.sandbox_dir {
+            anchors.insert_anchor(AuthorityAnchor {
+                path_key: sandbox.to_string_lossy().into_owned(),
+                app_id_hint: entry.id.clone(),
+                app_name: entry.name.clone(),
+                source: AuthorityAnchorSource::StorePackageSandbox,
+                role: AttributionRole::UserData,
+                confidence: 98,
+                detail: format!("AppX 沙箱目录 {}", pkg.package_family_name),
+            });
+        }
     }
 
     // 合并 Scoop / 包管理器应用
