@@ -1,5 +1,6 @@
 //! 主工作台视图 WinAtlasApp：协调后台异步扫描、搜索筛选、即时规则重算、Git 快照与五视图切换。
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui::{
@@ -10,13 +11,15 @@ use gpui::{
 use crate::actions::{launch_executable, reveal_in_explorer};
 use crate::catalog::git_store::GitCatalogStore;
 use crate::format::{format_bytes, normalize_path_key};
+use crate::fs_tree::{LocalDriveInfo, NO_NODE, NodeId, list_local_fixed_drives};
 use crate::model::{
     FunctionCategory, GitCommitEntry, InstallSource, NonAppCategory, ScanReport, ScanScopeConfig,
     SnapshotDiff, UserRules,
 };
-use crate::scanner::{recompute_report, run_full_scan};
+use crate::scanner::{recompute_report_full, run_full_scan};
 use crate::ui::apps_pane::render_apps_pane;
 use crate::ui::attribution_bar::render_attribution_bar;
+use crate::ui::disk_tree_pane::render_disk_tree_pane;
 use crate::ui::files_pane::render_files_pane;
 use crate::ui::git_pane::render_git_pane;
 use crate::ui::inspector::render_inspector;
@@ -33,6 +36,7 @@ actions!(
         ViewApps,
         ViewNonApp,
         ViewFiles,
+        ViewDiskTree,
         ViewGit,
         TriggerRescan,
         QuickSnapshot,
@@ -46,7 +50,8 @@ pub fn bind_app_keys(cx: &mut App) {
         KeyBinding::new("ctrl-2", ViewApps, None),
         KeyBinding::new("ctrl-3", ViewNonApp, None),
         KeyBinding::new("ctrl-4", ViewFiles, None),
-        KeyBinding::new("ctrl-5", ViewGit, None),
+        KeyBinding::new("ctrl-5", ViewDiskTree, None),
+        KeyBinding::new("ctrl-6", ViewGit, None),
         KeyBinding::new("ctrl-r", TriggerRescan, None),
         KeyBinding::new("ctrl-s", QuickSnapshot, None),
         KeyBinding::new("ctrl-q", QuitApp, None),
@@ -101,6 +106,9 @@ pub struct WinAtlasApp {
     search_input: Entity<TextInput>,
     snapshot_note_input: Entity<TextInput>,
     custom_dir_input: Entity<TextInput>,
+    selected_volume_idx: usize,
+    expanded_tree_nodes: HashSet<(usize, NodeId)>,
+    available_drives: Vec<LocalDriveInfo>,
 }
 
 impl WinAtlasApp {
@@ -171,6 +179,9 @@ impl WinAtlasApp {
             search_input,
             snapshot_note_input,
             custom_dir_input,
+            selected_volume_idx: 0,
+            expanded_tree_nodes: HashSet::new(),
+            available_drives: list_local_fixed_drives(),
         };
 
         app.start_scan(cx);
@@ -189,17 +200,51 @@ impl WinAtlasApp {
         let config = self.scope_config.clone();
         let rules = self.rules.clone();
 
+        // 从主线程拉起标准优先级 OS 线程执行扫描与 Rayon 并行遍历，避免 GPUI background_executor 的
+        // Windows EcoQoS 低优先级被 Rayon 线程池继承导致扫描变慢 3 倍以上
+        let result_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let worker_slot = std::sync::Arc::clone(&result_slot);
+        std::thread::Builder::new()
+            .name("winatlas-scanner".to_string())
+            .spawn(move || {
+                let report = run_full_scan(&config, &rules);
+                if let Ok(mut guard) = worker_slot.lock() {
+                    *guard = Some(report);
+                }
+            })
+            .ok();
+
         cx.spawn(async move |this, cx| {
-            let report = cx
-                .background_executor()
-                .spawn(async move { run_full_scan(&config, &rules) })
-                .await;
+            let report = loop {
+                if let Ok(mut guard) = result_slot.lock()
+                    && let Some(rep) = guard.take()
+                {
+                    break rep;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+            };
 
             let _ = this.update(cx, |this, cx| {
                 this.snapshot_diff = this.store.compute_diff_against_latest(&report);
+                // 默认展开每个已扫盘符的根节点，确保目录树视图打开即见顶层结构
+                for vol_idx in 0..report.volume_graphs.len() {
+                    this.expanded_tree_nodes.insert((vol_idx, 0));
+                }
+                if this.selected_volume_idx >= report.volume_graphs.len() {
+                    this.selected_volume_idx = 0;
+                }
                 // 默认选中第一条有效对象，方便首屏右侧检视器直接呈现真实细节
                 if this.selected_target.is_none() {
-                    if this.active_view == ActiveView::NonAppFiles {
+                    if this.active_view == ActiveView::DiskTree {
+                        if !report.volume_graphs.is_empty() {
+                            this.selected_target = Some(SelectedTarget::TreeNode {
+                                volume_idx: this.selected_volume_idx,
+                                node_id: 0,
+                            });
+                        }
+                    } else if this.active_view == ActiveView::NonAppFiles {
                         if let Some(first_non_app) =
                             report.file_units.iter().find(|u| !u.is_attributed())
                         {
@@ -273,6 +318,127 @@ impl WinAtlasApp {
         cx.notify();
     }
 
+    pub fn select_volume_tab(&mut self, volume_idx: usize, cx: &mut Context<Self>) {
+        self.selected_volume_idx = volume_idx;
+        self.expanded_tree_nodes.insert((volume_idx, 0));
+        self.selected_target = Some(SelectedTarget::TreeNode {
+            volume_idx,
+            node_id: 0,
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_tree_node_expand(
+        &mut self,
+        volume_idx: usize,
+        node_id: NodeId,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (volume_idx, node_id);
+        if !self.expanded_tree_nodes.remove(&key) {
+            self.expanded_tree_nodes.insert(key);
+        }
+        cx.notify();
+    }
+
+    pub fn jump_to_app_by_id(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        self.active_view = ActiveView::AppsByFunction;
+        self.selected_function = None;
+        self.source_filter = None;
+        self.selected_target = Some(SelectedTarget::App(app_id.to_string()));
+        self.show_inspector = true;
+        cx.notify();
+    }
+
+    /// 双向跳转：从应用详情或任意路径定位到全盘归属目录树并沿父链展开全部祖先节点
+    pub fn locate_path_in_disk_tree(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(report) = self.report.as_ref() else {
+            return;
+        };
+        for (vol_idx, vg) in report.volume_graphs.iter().enumerate() {
+            if let Some(node_id) = vg.tree.find_node_by_path(path) {
+                let mut cur = node_id;
+                while cur != NO_NODE {
+                    if let Some(n) = vg.tree.node(cur) {
+                        if n.is_dir() && cur != node_id {
+                            self.expanded_tree_nodes.insert((vol_idx, cur));
+                        }
+                        cur = n.parent;
+                    } else {
+                        break;
+                    }
+                }
+                self.expanded_tree_nodes.insert((vol_idx, 0));
+                self.selected_volume_idx = vol_idx;
+                self.active_view = ActiveView::DiskTree;
+                self.selected_target = Some(SelectedTarget::TreeNode { volume_idx: vol_idx, node_id });
+                self.show_inspector = true;
+                self.status_notice = format!("已在目录树中定位：{path}");
+                cx.notify();
+                return;
+            }
+        }
+        let drive_hint = path.get(..3).unwrap_or("对应盘符");
+        self.status_notice = format!(
+            "路径 {path} 所在盘符（{drive_hint}）尚未开启全盘索引，请先在「全盘归属目录树」或「Git 快照与范围」中勾选该盘符"
+        );
+        cx.notify();
+    }
+
+    /// 勾选或取消某个本地盘符的全盘索引，保存 config.toml 并按需触发扫描
+    pub fn toggle_full_scan_drive(
+        &mut self,
+        drive_root: &str,
+        rescan_immediately: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let target_norm = normalize_path_key(drive_root);
+        let existing_pos = self
+            .scope_config
+            .full_scan_drives
+            .iter()
+            .position(|d| normalize_path_key(d) == target_norm);
+
+        if let Some(pos) = existing_pos {
+            self.scope_config.full_scan_drives.remove(pos);
+            self.status_notice = format!("已取消全盘索引盘符 {drive_root}");
+        } else {
+            self.scope_config
+                .full_scan_drives
+                .push(drive_root.to_string());
+            self.status_notice = format!("已启用全盘索引盘符 {drive_root} 并写入配置");
+        }
+        let _ = self.store.save_config(&self.scope_config);
+        self.has_uncommitted_catalog = self.store.has_uncommitted_changes();
+        cx.notify();
+        if rescan_immediately {
+            self.start_scan(cx);
+        }
+    }
+
+    /// 将目录树中的某个文件夹标为/取消「多应用容器目录」，写入 rules.toml 并即时重算归属图
+    pub fn toggle_container_directory(&mut self, path: &str, cx: &mut Context<Self>) {
+        let key = normalize_path_key(path);
+        if let Some(pos) = self
+            .rules
+            .container_directories
+            .iter()
+            .position(|p| normalize_path_key(p) == key)
+        {
+            self.rules.container_directories.remove(pos);
+            self.persist_rules_and_recompute(
+                format!("已取消容器目录标记：{path}"),
+                cx,
+            );
+        } else {
+            self.rules.container_directories.push(key);
+            self.persist_rules_and_recompute(
+                format!("已标为「多应用容器目录」并刷新子树边界：{path}"),
+                cx,
+            );
+        }
+    }
+
     /// 修改应用功能分类并立即重算当前报告 + 写入 rules.toml
     pub fn override_app_function(
         &mut self,
@@ -339,14 +505,7 @@ impl WinAtlasApp {
         }
         self.has_uncommitted_catalog = self.store.has_uncommitted_changes();
         if let Some(old) = self.report.take() {
-            let new_report = recompute_report(
-                old.apps,
-                old.file_units,
-                &[],
-                &self.rules,
-                old.scanned_roots,
-                old.duration_ms,
-            );
+            let new_report = recompute_report_full(old, &self.rules);
             self.snapshot_diff = self.store.compute_diff_against_latest(&new_report);
             self.report = Some(new_report);
         }
@@ -703,6 +862,15 @@ impl Render for WinAtlasApp {
                     self.selected_target.as_ref(),
                     cx,
                 ),
+                ActiveView::DiskTree => render_disk_tree_pane(
+                    &report.volume_graphs,
+                    &self.available_drives,
+                    self.selected_volume_idx,
+                    &self.expanded_tree_nodes,
+                    &self.search_query,
+                    self.selected_target.as_ref(),
+                    cx,
+                ),
                 ActiveView::GitAndScope => unreachable!(),
             }
         } else {
@@ -780,7 +948,7 @@ impl Render for WinAtlasApp {
                     .text_size(px(10.5))
                     .text_color(rgb(theme::TEXT_MUTED))
                     .child(format!(
-                        "Git 快照: {} 条{} · 快捷键 Ctrl+1~5 切视图 / Ctrl+R 重扫 / Ctrl+S 快照",
+                        "Git 快照: {} 条{} · 快捷键 Ctrl+1~6 切视图 / Ctrl+R 重扫 / Ctrl+S 快照",
                         self.commits.len(),
                         if self.has_uncommitted_catalog {
                             " (待提交)"
@@ -807,6 +975,9 @@ impl Render for WinAtlasApp {
             }))
             .on_action(cx.listener(|this, _: &ViewFiles, _, cx| {
                 this.set_view(ActiveView::AllFileUnits, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ViewDiskTree, _, cx| {
+                this.set_view(ActiveView::DiskTree, cx);
             }))
             .on_action(cx.listener(|this, _: &ViewGit, _, cx| {
                 this.set_view(ActiveView::GitAndScope, cx);

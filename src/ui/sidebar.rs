@@ -18,13 +18,15 @@ pub fn render_sidebar(
     let app_count = report.map(|r| r.apps.len()).unwrap_or(0);
     let non_app_count = report.map(|r| r.total_non_app_units).unwrap_or(0);
     let all_unit_count = report.map(|r| r.file_units.len()).unwrap_or(0);
+    let volume_count = report.map(|r| r.volume_graphs.len()).unwrap_or(0);
 
     let nav_items: &[(ActiveView, &str, usize, &str)] = &[
         (ActiveView::Overview, "总览仪表盘", 0, "1"),
         (ActiveView::AppsByFunction, "按功能分类应用", app_count, "2"),
         (ActiveView::NonAppFiles, "非应用文件分类", non_app_count, "3"),
         (ActiveView::AllFileUnits, "全部文件归属表", all_unit_count, "4"),
-        (ActiveView::GitAndScope, "Git 快照与范围", git_commit_count, "5"),
+        (ActiveView::DiskTree, "全盘归属目录树", volume_count, "5"),
+        (ActiveView::GitAndScope, "Git 快照与范围", git_commit_count, "6"),
     ];
 
     let mut func_rows = Vec::new();
