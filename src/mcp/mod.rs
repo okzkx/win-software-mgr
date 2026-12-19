@@ -3,6 +3,7 @@
 pub mod protocol;
 pub mod server;
 pub mod session;
+pub mod tools_catalog;
 pub mod tools_readonly;
 
 use std::io::{self, BufReader};
@@ -527,5 +528,127 @@ mod tests {
         // 确认未新增任何 Git 提交或未提交变更
         assert_eq!(store.list_commits(10).len(), 1);
         assert!(!store.has_uncommitted_changes());
+    }
+
+    #[test]
+    fn catalog_tools_update_rules_scope_recompute_and_commit_snapshot() {
+        use crate::catalog::git_store::GitCatalogStore;
+
+        let tmp = TempDir::new().unwrap();
+        let catalog_dir = tmp.path().join("catalog_write");
+        let cache_dir = tmp.path().join("cache");
+
+        let mut server = McpServer::new(
+            McpSession::new_with_dirs(catalog_dir.clone(), cache_dir)
+                .with_report(build_mock_report()),
+        );
+
+        // 1. 非法分类或不存在的应用 ID 应报错且不污染 rules.toml
+        let bad_cat = call_tool(
+            &mut server,
+            "winatlas_set_app_category",
+            json!({ "app_id": "vs-code", "function_category": "not_a_category" }),
+        );
+        assert_eq!(bad_cat["isError"], true);
+        assert_eq!(bad_cat["structuredContent"]["code"], "INVALID_FUNCTION_CATEGORY");
+
+        let bad_app = call_tool(
+            &mut server,
+            "winatlas_set_app_category",
+            json!({ "app_id": "no-such-app", "function_category": "gaming" }),
+        );
+        assert_eq!(bad_app["isError"], true);
+        assert_eq!(bad_app["structuredContent"]["code"], "APP_NOT_FOUND");
+        assert!(!catalog_dir.join("rules.toml").exists());
+
+        // 2. 合法修改分类与备注，立即零读盘刷新内存汇总
+        let ok_cat = call_tool(
+            &mut server,
+            "winatlas_set_app_category",
+            json!({
+                "app_id": "vs-code",
+                "function_category": "ai_and_automation",
+                "note": "主力研发与 AI 编辑器"
+            }),
+        );
+        assert_eq!(ok_cat["isError"], false);
+        assert_eq!(ok_cat["structuredContent"]["recomputed_in_memory"], true);
+        assert_eq!(
+            ok_cat["structuredContent"]["current_app"]["function_category"],
+            "ai_and_automation"
+        );
+
+        let detail = call_tool(&mut server, "winatlas_get_app_detail", json!({ "app_id": "vs-code" }));
+        assert_eq!(detail["structuredContent"]["function_category"], "ai_and_automation");
+        assert_eq!(detail["structuredContent"]["user_note"], "主力研发与 AI 编辑器");
+
+        // 3. 把原本的孤立软件残留手动归属到 Steam，并标记一个多应用容器目录
+        let path_rule = call_tool(
+            &mut server,
+            "winatlas_set_path_rule",
+            json!({
+                "action": "assign_app",
+                "path": r"C:\Users\Demo\AppData\Local\OldUninstalledTool",
+                "app_id": "steam"
+            }),
+        );
+        assert_eq!(path_rule["isError"], false);
+        assert!(
+            path_rule["structuredContent"]["after_owner"]
+                .as_str()
+                .unwrap()
+                .contains("Steam")
+        );
+
+        let container_res = call_tool(
+            &mut server,
+            "winatlas_set_path_rule",
+            json!({ "action": "mark_container", "path": r"D:\Softwares" }),
+        );
+        assert_eq!(container_res["isError"], false);
+
+        // 4. 更新扫描范围并落盘 config.toml
+        let scope_res = call_tool(
+            &mut server,
+            "winatlas_update_scan_scope",
+            json!({
+                "add_drives": ["d:"],
+                "add_excluded_paths": [r"D:\Backups"],
+                "prefer_fast_channel": false
+            }),
+        );
+        assert_eq!(scope_res["isError"], false);
+        assert_eq!(scope_res["structuredContent"]["config"]["full_scan_drives"][0], r"D:\");
+        assert_eq!(scope_res["structuredContent"]["config"]["prefer_fast_channel"], false);
+
+        // 5. 提交本地 Git 快照并通过 winatlas_git_history_and_diff 可见
+        let commit_res = call_tool(
+            &mut server,
+            "winatlas_commit_snapshot",
+            json!({ "note": "AI 协助整理清册规则" }),
+        );
+        assert_eq!(commit_res["isError"], false);
+        assert_eq!(commit_res["structuredContent"]["pushed_to_remote"], false);
+
+        let hist = call_tool(&mut server, "winatlas_git_history_and_diff", json!({}));
+        assert_eq!(hist["structuredContent"]["commits"].as_array().unwrap().len(), 1);
+        assert!(
+            hist["structuredContent"]["commits"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("AI 协助整理清册规则")
+        );
+
+        // 6. 导出 Markdown 报告
+        let export = call_tool(&mut server, "winatlas_export_report", json!({}));
+        assert_eq!(export["isError"], false);
+        let export_path = export["structuredContent"]["export_path"].as_str().unwrap();
+        assert!(std::path::Path::new(export_path).is_file());
+
+        // 校验落盘 rules.toml 真实生效
+        let store = GitCatalogStore::open(catalog_dir).unwrap();
+        let saved_rules = store.load_rules();
+        assert!(saved_rules.app_function_overrides.contains_key("vs-code"));
+        assert!(saved_rules.container_directories.contains(&r"d:\softwares".to_string()));
     }
 }
