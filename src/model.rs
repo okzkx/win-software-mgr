@@ -391,6 +391,9 @@ pub enum FileOwnership {
         category: NonAppCategory,
         confidence: u8,
         reason: String,
+        /// 关联默认打开软件（仅作为辅助标注，绝不将个人作品体积计入该软件本体占用）
+        #[serde(default)]
+        associated_app: Option<String>,
     },
 }
 

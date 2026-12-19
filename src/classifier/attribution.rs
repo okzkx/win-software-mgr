@@ -21,14 +21,19 @@ pub fn attribute_unit_to_app(
 ) -> Option<FileOwnership> {
     let unit_key = normalize_path_key(&unit.path);
 
-    // 阶段 1：用户手动规则最高优先级
-    if rules.path_non_app_overrides.contains_key(&unit_key) {
+    // 阶段 1：用户手动规则最高优先级（支持最长前缀目录子树继承，子层精确规则优先于父层）
+    let (best_non_app_len, _) = longest_matching_override_len(&unit_key, &rules.path_non_app_overrides);
+    let (best_app_len, best_app_target) =
+        longest_matching_override_len(&unit_key, &rules.path_app_overrides);
+
+    if best_non_app_len > 0 && best_non_app_len >= best_app_len {
         return None;
     }
-    if let Some(target_app_id) = rules.path_app_overrides.get(&unit_key)
+    if let Some(target_app_id) = best_app_target
         && let Some(&idx) = app_index_by_id.get(target_app_id)
     {
         let app = &apps[idx];
+        let inherited = best_app_len < unit_key.len();
         return Some(FileOwnership::Attributed {
             app_id: app.id.clone(),
             app_name: app.name.clone(),
@@ -36,7 +41,11 @@ pub fn attribute_unit_to_app(
             role: infer_role_for_unit(unit, None),
             confidence: 100,
             source: AttributionSource::UserOverride,
-            evidence: "由用户手动归属规则指定".to_string(),
+            evidence: if inherited {
+                "继承父目录用户手动归属规则".to_string()
+            } else {
+                "由用户手动归属规则指定".to_string()
+            },
         });
     }
 
@@ -142,6 +151,29 @@ pub fn attribute_unit_to_app(
     }
 
     None
+}
+
+/// 查找规范化路径在用户覆盖规则表中命中的最长前缀长度及对应值（实现目录子树继承）
+fn longest_matching_override_len<'a, T>(
+    unit_key: &str,
+    map: &'a std::collections::BTreeMap<String, T>,
+) -> (usize, Option<&'a T>) {
+    if let Some(exact) = map.get(unit_key) {
+        return (unit_key.len(), Some(exact));
+    }
+    let mut best_len = 0usize;
+    let mut best_val: Option<&'a T> = None;
+    for (rule_path, val) in map {
+        let rk = normalize_path_key(rule_path);
+        if unit_key.starts_with(&rk)
+            && unit_key.as_bytes().get(rk.len()) == Some(&b'\\')
+            && rk.len() > best_len
+        {
+            best_len = rk.len();
+            best_val = Some(val);
+        }
+    }
+    (best_len, best_val)
 }
 
 /// 构建 .lnk 路径 -> 规范化目标路径的查询表

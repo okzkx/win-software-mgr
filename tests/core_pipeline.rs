@@ -92,6 +92,7 @@ fn make_unit(
             category: NonAppCategory::Uncategorized,
             confidence: 0,
             reason: String::new(),
+            associated_app: None,
         },
     }
 }

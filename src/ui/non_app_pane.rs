@@ -114,6 +114,7 @@ pub fn render_non_app_pane(
                         category,
                         confidence,
                         reason,
+                        ..
                     } = &unit.ownership
                     else {
                         continue;

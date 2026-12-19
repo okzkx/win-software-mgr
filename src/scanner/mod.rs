@@ -123,7 +123,13 @@ pub fn run_full_scan(config: &ScanScopeConfig, rules: &UserRules) -> ScanReport 
 
     promote_portable_and_git_apps(&file_units, &mut apps);
 
-    classifier::classify_and_attribute(&mut apps, &mut file_units, &shortcuts, rules);
+    classifier::classify_and_attribute_with_anchors(
+        &mut apps,
+        &mut file_units,
+        &shortcuts,
+        &anchors,
+        rules,
+    );
 
     let duration_ms = start.elapsed().as_millis() as u64;
     assemble_report(apps, file_units, scanned_root_labels, duration_ms)
