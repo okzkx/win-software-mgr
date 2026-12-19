@@ -2,6 +2,7 @@
 
 use gpui::{AnyElement, Context, div, prelude::*, px, rgb, uniform_list};
 
+use crate::classifier::convergence::{SingleFileSearchHit, search_all_volumes};
 use crate::format::{format_bytes, format_count, truncate_middle};
 use crate::model::{FileOwnership, ScanReport};
 use crate::ui::app_view::{FileSortMode, OwnershipFilter, WinAtlasApp};
@@ -98,6 +99,22 @@ pub fn render_files_pane(
         Some(SelectedTarget::FileUnit(id)) => Some(id.clone()),
         _ => None,
     };
+    let selected_tree_node = match selected_target {
+        Some(SelectedTarget::TreeNode {
+            volume_idx,
+            node_id,
+        }) => Some((*volume_idx, *node_id)),
+        _ => None,
+    };
+
+    // 5.2.1 百万级单文件即时反查：有搜索词且已索引至少一个盘符时，同步在全盘紧凑树中检索深层单文件/目录
+    let deep_file_hits: Vec<SingleFileSearchHit> =
+        if !query_lower.is_empty() && !report.volume_graphs.is_empty() {
+            search_all_volumes(&report.volume_graphs, search_query, 100)
+        } else {
+            Vec::new()
+        };
+    let deep_hits_count = deep_file_hits.len();
 
     let filter_pills: &[(OwnershipFilter, &str)] = &[
         (OwnershipFilter::All, "全部单元"),
@@ -115,6 +132,155 @@ pub fn render_files_pane(
     ];
 
     let item_count = filtered_indices.len();
+    let deep_hits_panel = if deep_hits_count > 0 {
+        let panel_h = if item_count == 0 { px(420.0) } else { px(210.0) };
+        Some(
+            div()
+                .w_full()
+                .px(px(16.0))
+                .pt(px(8.0))
+                .pb(px(4.0))
+                .child(
+                    div()
+                        .w_full()
+                        .rounded(px(8.0))
+                        .bg(rgb(theme::BG_PANEL))
+                        .border_1()
+                        .border_color(rgb(theme::ACCENT_CERULEAN))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .px(px(12.0))
+                                .py(px(7.0))
+                                .border_b_1()
+                                .border_color(rgb(theme::BORDER_SUBTLE))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(color_dot(theme::ACCENT_CERULEAN, 7.5))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(rgb(theme::TEXT_PRIMARY))
+                                                .child(format!(
+                                                    "全盘单文件反查命中（{} 条，点击查看完整归属证据链）",
+                                                    deep_hits_count
+                                                )),
+                                        ),
+                                )
+                                .child(badge_pill("跨卷即时反查", theme::ACCENT_CERULEAN)),
+                        )
+                        .child(
+                            div()
+                                .id("deep-single-file-hits-scroll")
+                                .w_full()
+                                .max_h(panel_h)
+                                .overflow_y_scroll()
+                                .p(px(6.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .children(deep_file_hits.into_iter().enumerate().map(|(i, hit)| {
+                                    let is_sel = selected_tree_node
+                                        == Some((hit.volume_idx, hit.node_id));
+                                    let vol_idx = hit.volume_idx;
+                                    let node_id = hit.node_id;
+                                    div()
+                                        .id(("deep-hit-row", i))
+                                        .w_full()
+                                        .px(px(10.0))
+                                        .py(px(6.0))
+                                        .rounded(px(5.0))
+                                        .bg(if is_sel {
+                                            rgb(theme::BG_CARD_ACTIVE)
+                                        } else {
+                                            rgb(theme::BG_CARD)
+                                        })
+                                        .border_1()
+                                        .border_color(if is_sel {
+                                            rgb(hit.accent_hex)
+                                        } else {
+                                            rgb(theme::BORDER_SUBTLE)
+                                        })
+                                        .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(10.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.select_target(
+                                                SelectedTarget::TreeNode {
+                                                    volume_idx: vol_idx,
+                                                    node_id,
+                                                },
+                                                cx,
+                                            );
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .min_w_0()
+                                                .flex_1()
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(6.0))
+                                                        .min_w_0()
+                                                        .child(color_dot(hit.accent_hex, 7.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.5))
+                                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                                .text_color(rgb(theme::TEXT_PRIMARY))
+                                                                .truncate()
+                                                                .child(hit.name),
+                                                        )
+                                                        .child(badge_pill(
+                                                            if hit.is_dir { "目录" } else { "单文件" },
+                                                            0x64748B,
+                                                        ))
+                                                        .child(badge_pill(
+                                                            hit.owner_label,
+                                                            hit.accent_hex,
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .font_family(theme::FONT_MONO)
+                                                        .text_size(px(10.5))
+                                                        .text_color(rgb(theme::TEXT_MUTED))
+                                                        .truncate()
+                                                        .child(truncate_middle(&hit.full_path, 74)),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .font_family(theme::FONT_MONO)
+                                                .text_size(px(12.0))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(rgb(theme::TEXT_PRIMARY))
+                                                .child(format_bytes(hit.size_bytes)),
+                                        )
+                                })),
+                        ),
+                ),
+        )
+    } else {
+        None
+    };
+
     let list_view = if item_count == 0 {
         div()
             .flex_1()
@@ -123,7 +289,11 @@ pub fn render_files_pane(
             .justify_center()
             .text_size(px(13.0))
             .text_color(rgb(theme::TEXT_MUTED))
-            .child("当前筛选条件下没有匹配的目录或文件单元。")
+            .child(if deep_hits_count > 0 {
+                "顶层文件单元无匹配项；已在上方列出全盘单文件反查命中结果。"
+            } else {
+                "当前筛选条件下没有匹配的目录或文件单元。"
+            })
             .into_any_element()
     } else {
         let indices_for_list = filtered_indices.clone();
@@ -434,6 +604,7 @@ pub fn render_files_pane(
                         )),
                 ),
         )
+        .children(deep_hits_panel)
         .child(div().flex_1().min_h_0().w_full().py(px(6.0)).child(list_view))
         .into_any_element()
 }

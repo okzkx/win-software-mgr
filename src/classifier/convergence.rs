@@ -210,39 +210,214 @@ impl VolumeAttributionGraph {
         chain
     }
 
-    /// 在百万级紧凑树中按文件名、扩展名或路径片段即时检索单文件/目录，按体积降序返回前 `limit` 条
+    /// 在百万级紧凑树中按文件名、扩展名、路径片段或归属标签即时检索单文件/目录（支持空格多词 AND 匹配），按相关度与体积降序返回前 `limit` 条
     pub fn search_nodes(&self, query: &str, limit: usize) -> Vec<NodeId> {
-        let q = query.trim().to_ascii_lowercase();
-        if q.is_empty() || limit == 0 {
+        let raw = query.trim().to_ascii_lowercase();
+        if raw.is_empty() || limit == 0 {
             return Vec::new();
         }
-        let is_path_query = q.contains('\\') || q.contains('/');
-        let q_norm = q.replace('/', "\\");
+        let tokens: Vec<String> = raw
+            .split_whitespace()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.replace('/', "\\"))
+            .collect();
+        if tokens.is_empty() {
+            return Vec::new();
+        }
+        let any_path_token = tokens.iter().any(|t| t.contains('\\'));
+        let single_token = if tokens.len() == 1 {
+            Some(tokens[0].as_str())
+        } else {
+            None
+        };
 
-        let mut hits: Vec<(u64, NodeId)> = Vec::new();
+        let max_candidates = limit.saturating_mul(16).max(512);
+        let mut hits: Vec<(u8, u64, NodeId)> = Vec::new();
         for idx in 1..self.tree.len() {
             let id = idx as NodeId;
             let name_low = self.tree.node_name(id).to_ascii_lowercase();
-            let matched = if is_path_query {
-                self.tree
-                    .full_path(id)
-                    .to_ascii_lowercase()
-                    .contains(&q_norm)
+
+            // 快速路径：单关键词且不含路径分隔符时，优先仅检查文件名，避免百万次字符串路径拼接
+            let (matched, exact_rank) = if let Some(tok) = single_token
+                && !any_path_token
+            {
+                if name_low == tok {
+                    (true, 3u8)
+                } else if name_low.contains(tok) {
+                    (true, 2u8)
+                } else {
+                    let owner_hit = self
+                        .decision_of(id)
+                        .is_some_and(|dec| decision_matches_token(dec, tok));
+                    (owner_hit, 1u8)
+                }
             } else {
-                name_low.contains(&q)
+                // 多词或路径查询：先用文件名 + 归属标签过滤，仅在需要时回溯完整路径
+                let mut all_ok = true;
+                let mut full_low: Option<String> = None;
+                let dec = self.decision_of(id);
+                for tok in &tokens {
+                    let hit_fast = !tok.contains('\\')
+                        && (name_low.contains(tok.as_str())
+                            || dec.is_some_and(|d| decision_matches_token(d, tok.as_str())));
+                    if hit_fast {
+                        continue;
+                    }
+                    let path_ref = full_low.get_or_insert_with(|| {
+                        self.tree.full_path(id).to_ascii_lowercase()
+                    });
+                    if !path_ref.contains(tok.as_str()) {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                let rank = if all_ok && name_low == raw {
+                    3u8
+                } else if all_ok && tokens.iter().all(|t| name_low.contains(t.as_str())) {
+                    2u8
+                } else {
+                    1u8
+                };
+                (all_ok, rank)
             };
+
             if matched {
                 let sz = self.tree.node(id).map(|n| n.subtree_size).unwrap_or(0);
-                hits.push((sz, id));
-                // 防止超短单字母查询（如 "a"）收集百万条结果撑爆排序
-                if hits.len() >= limit.saturating_mul(16).max(512) {
+                hits.push((exact_rank, sz, id));
+                if hits.len() >= max_candidates {
                     break;
                 }
             }
         }
-        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        hits.into_iter().take(limit).map(|(_, id)| id).collect()
+        hits.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        hits.into_iter().take(limit).map(|(_, _, id)| id).collect()
     }
+}
+
+fn decision_matches_token(dec: &AttributionDecision, token: &str) -> bool {
+    match dec {
+        AttributionDecision::Attributed {
+            app_name,
+            function_category,
+            ..
+        } => {
+            app_name.to_ascii_lowercase().contains(token)
+                || function_category.label().to_ascii_lowercase().contains(token)
+        }
+        AttributionDecision::NonApp {
+            category,
+            associated_app,
+            ..
+        } => {
+            category.label().to_ascii_lowercase().contains(token)
+                || associated_app
+                    .as_deref()
+                    .is_some_and(|a| a.to_ascii_lowercase().contains(token))
+        }
+        AttributionDecision::AccessDenied { .. } => "无权限".contains(token),
+    }
+}
+
+/// 跨盘符百万级单文件即时反查结果条目
+#[derive(Debug, Clone)]
+pub struct SingleFileSearchHit {
+    pub volume_idx: usize,
+    pub node_id: NodeId,
+    pub volume_root: String,
+    pub name: String,
+    pub full_path: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub owner_label: String,
+    pub accent_hex: u32,
+    pub confidence: u8,
+}
+
+/// 在全部已勾选索引的盘符中跨卷检索单个文件或目录，按相关度与体积降序返回前 `limit` 条
+pub fn search_all_volumes(
+    graphs: &[VolumeAttributionGraph],
+    query: &str,
+    limit: usize,
+) -> Vec<SingleFileSearchHit> {
+    let q = query.trim();
+    if q.is_empty() || limit == 0 || graphs.is_empty() {
+        return Vec::new();
+    }
+    let q_low = q.to_ascii_lowercase();
+    let per_vol_limit = limit.max(40);
+    let mut results: Vec<(u8, SingleFileSearchHit)> = Vec::new();
+
+    for (volume_idx, vg) in graphs.iter().enumerate() {
+        for node_id in vg.search_nodes(q, per_vol_limit) {
+            let Some(node) = vg.tree.node(node_id) else {
+                continue;
+            };
+            let name = vg.tree.node_name(node_id).to_string();
+            let full_path = vg.tree.full_path(node_id);
+            let exact_rank = if name.to_ascii_lowercase() == q_low {
+                2u8
+            } else if name.to_ascii_lowercase().contains(&q_low) {
+                1u8
+            } else {
+                0u8
+            };
+            let (owner_label, accent_hex, confidence) = match vg.decision_of(node_id) {
+                Some(AttributionDecision::Attributed {
+                    app_name,
+                    function_category,
+                    role,
+                    confidence,
+                    ..
+                }) => (
+                    format!("{app_name} · {}", role.label()),
+                    function_category.accent_hex(),
+                    *confidence,
+                ),
+                Some(AttributionDecision::NonApp {
+                    category,
+                    confidence,
+                    associated_app,
+                    ..
+                }) => {
+                    let lbl = match associated_app {
+                        Some(app) => format!("非应用 · {}（{app}）", category.label()),
+                        None => format!("非应用 · {}", category.label()),
+                    };
+                    (lbl, category.accent_hex(), *confidence)
+                }
+                Some(AttributionDecision::AccessDenied { .. }) => {
+                    ("系统无权限保护区".to_string(), 0x64748B, 100)
+                }
+                None => ("未归类".to_string(), 0x64748B, 0),
+            };
+            results.push((
+                exact_rank,
+                SingleFileSearchHit {
+                    volume_idx,
+                    node_id,
+                    volume_root: vg.tree.root_path.clone(),
+                    name,
+                    full_path,
+                    is_dir: node.is_dir(),
+                    size_bytes: node.subtree_size,
+                    owner_label,
+                    accent_hex,
+                    confidence,
+                },
+            ));
+        }
+    }
+
+    results.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.size_bytes.cmp(&a.1.size_bytes))
+            .then_with(|| a.1.full_path.cmp(&b.1.full_path))
+    });
+    results.into_iter().take(limit).map(|(_, h)| h).collect()
 }
 
 /// 执行三步双向交汇归属：
@@ -1118,10 +1293,20 @@ mod tests {
         );
         assert_eq!(graph.conservation.non_app_bytes, 5000 + 1500);
 
-        // 6. 单文件反查检索与证据链
+        // 6. 单文件反查检索与证据链（单卷 + 跨卷 + 多词 AND + 扩展名）
         let hits = graph.search_nodes("scene.blend", 10);
         assert_eq!(hits, vec![blend_file]);
         let chain = graph.explain_node_chain(blend_file);
         assert!(chain.iter().any(|l| l.contains("常用打开软件：Blender")));
+
+        let multi_hits =
+            search_all_volumes(std::slice::from_ref(&graph), "DeltaForce .pak", 10);
+        assert_eq!(multi_hits.len(), 1);
+        assert_eq!(multi_hits[0].name, "delta.pak");
+        assert!(multi_hits[0].owner_label.contains("DeltaForce"));
+
+        let pak_chain = graph.explain_node_chain(delta_pak);
+        assert!(pak_chain.iter().any(|l| l.contains("DeltaForce")));
+        assert!(pak_chain.iter().any(|l| l.contains("判定来源")));
     }
 }

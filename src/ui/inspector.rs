@@ -1046,6 +1046,7 @@ fn render_tree_node_inspector(
     let candidate_apps = pick_candidate_apps_for_name(&name, &report.apps);
 
     let path_for_reveal = full_path.clone();
+    let path_for_tree = full_path.clone();
     let path_for_container = full_path.clone();
     let path_for_reset = full_path.clone();
 
@@ -1121,6 +1122,24 @@ fn render_tree_node_inspector(
                         this.reveal_path(&path_for_reveal, cx);
                     }))
                     .child("资源管理器定位"),
+            )
+            .child(
+                div()
+                    .id("insp-tree-locate-in-tree")
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(theme::BG_CARD))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_STRONG))
+                    .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.locate_path_in_disk_tree(&path_for_tree, cx);
+                    }))
+                    .child("目录树定位"),
             )
             .when_some(jump_app_id, |el, aid| {
                 el.child(
@@ -1247,12 +1266,12 @@ fn render_tree_node_inspector(
                     .text_color(rgb(theme::TEXT_PRIMARY))
                     .child("双向归属证据链"),
             )
-            .children(evidence_chain.into_iter().map(|line| {
+            .children(evidence_chain.into_iter().enumerate().map(|(i, line)| {
                 div()
                     .text_size(px(11.0))
                     .line_height(px(16.5))
                     .text_color(rgb(theme::TEXT_SECONDARY))
-                    .child(format!("• {line}"))
+                    .child(format!("{}. {line}", i + 1))
             })),
     );
 

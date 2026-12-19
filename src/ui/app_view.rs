@@ -122,7 +122,8 @@ impl WinAtlasApp {
         let commits = store.list_commits(20);
         let has_uncommitted_catalog = store.has_uncommitted_changes();
 
-        let search_input = cx.new(|cx| TextInput::new("搜索应用、文件路径、发行商或扩展名...", cx));
+        let search_input =
+            cx.new(|cx| TextInput::new("搜索应用、单个文件名（如 .pak/.exe）、路径或扩展名...", cx));
         let snapshot_note_input =
             cx.new(|cx| TextInput::new("可选：输入本次 Git 快照备注（如：清理旧安装包后）", cx));
         let custom_dir_input =
