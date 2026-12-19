@@ -771,3 +771,188 @@ fn steam_vdf_and_acf_parser_and_nested_install_dirs_work() {
     assert_eq!(launcher_unit.size_bytes, 1024);
     assert_eq!(game_unit.size_bytes, 8192);
 }
+
+#[test]
+fn bidirectional_convergence_subtree_inheritance_f02_dedup_and_conservation_end_to_end() {
+    use win_software_mgr::classifier::classify_and_attribute_with_anchors;
+    use win_software_mgr::classifier::convergence::{AttributionDecision, converge_volume_tree};
+    use win_software_mgr::format::normalize_path_key;
+    use win_software_mgr::fs_tree::{WalkOptions, walk_directory_to_tree};
+    use win_software_mgr::scanner::anchors::{
+        AuthorityAnchor, AuthorityAnchorSet, AuthorityAnchorSource, FileAssociationInfo,
+    };
+    use win_software_mgr::scanner::recompute_report_full;
+
+    // 1. 构造真实临时磁盘目录树，验证全盘扫描 -> 三步双向交汇 -> 规则改写原地重算 -> 严格 0 B 守恒
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    let games_dir = root.join("Games").join("MyRPG");
+    let soft_dir = root.join("Softwares").join("SoloPortable").join("bin");
+    let work_dir = root.join("Work").join("3D");
+    let custom_dir = root.join("CustomRuleRoot").join("Deep");
+    std::fs::create_dir_all(&games_dir).unwrap();
+    std::fs::create_dir_all(&soft_dir).unwrap();
+    std::fs::create_dir_all(&work_dir).unwrap();
+    std::fs::create_dir_all(&custom_dir).unwrap();
+
+    std::fs::write(games_dir.join("rpg.pak"), vec![1u8; 4096]).unwrap();
+    std::fs::write(soft_dir.join("solo.exe"), vec![2u8; 2048]).unwrap();
+    std::fs::write(work_dir.join("hero.blend"), vec![3u8; 3072]).unwrap();
+    std::fs::write(custom_dir.join("a.bin"), vec![4u8; 1024]).unwrap();
+    std::fs::write(custom_dir.join("b.zip"), vec![5u8; 512]).unwrap();
+
+    let tree = walk_directory_to_tree(root, &WalkOptions::default());
+    assert_eq!(tree.stats.total_bytes, 4096 + 2048 + 3072 + 1024 + 512);
+
+    let mut apps = vec![
+        make_app(
+            "blender",
+            "Blender",
+            Some("Blender Foundation"),
+            Some(r"C:\Program Files\Blender"),
+            None,
+            InstallSource::RegistrySystem,
+        ),
+        make_app(
+            "myrpg",
+            "MyRPG",
+            Some("Indie"),
+            Some(&games_dir.to_string_lossy()),
+            None,
+            InstallSource::RegistrySystem,
+        ),
+    ];
+
+    let mut anchors = AuthorityAnchorSet::default();
+    anchors.insert_anchor(AuthorityAnchor {
+        path_key: games_dir.to_string_lossy().into_owned(),
+        app_id_hint: "myrpg".to_string(),
+        app_name: "MyRPG".to_string(),
+        source: AuthorityAnchorSource::GameLauncherManifest,
+        role: AttributionRole::InstallFiles,
+        confidence: 97,
+        detail: "测试游戏清单锚点".to_string(),
+    });
+    anchors.file_associations.insert(
+        "blend".to_string(),
+        FileAssociationInfo {
+            extension: "blend".to_string(),
+            prog_id: "blendfile".to_string(),
+            app_name: "Blender".to_string(),
+            executable_path: Some(r"C:\Program Files\Blender\blender.exe".to_string()),
+        },
+    );
+
+    let mut rules = UserRules::default();
+    rules.path_app_overrides.insert(
+        normalize_path_key(&root.join("CustomRuleRoot").to_string_lossy()),
+        "blender".to_string(),
+    );
+    rules.path_non_app_overrides.insert(
+        normalize_path_key(&custom_dir.join("b.zip").to_string_lossy()),
+        NonAppCategory::Archives,
+    );
+
+    let graph = converge_volume_tree(tree, &mut apps, &anchors, &rules);
+    assert!(graph.conservation.is_exact(), "全盘守恒误差必须严格为 0 B");
+    assert_eq!(graph.conservation.promoted_portable_apps, 1);
+
+    // 验证个人 .blend 作品附带 Blender 标注但不算入 Blender 归属体积
+    let blend_id = graph
+        .tree
+        .find_node_by_path(&work_dir.join("hero.blend").to_string_lossy())
+        .unwrap();
+    match graph.decision_of(blend_id).unwrap() {
+        AttributionDecision::NonApp {
+            category,
+            associated_app,
+            ..
+        } => {
+            assert_eq!(*category, NonAppCategory::MediaAssets);
+            assert_eq!(associated_app.as_deref(), Some("Blender"));
+        }
+        other => panic!("期望 NonApp(MediaAssets)，实际 {other:?}"),
+    }
+
+    // 验证父目录规则子树继承 + 子文件覆盖优先
+    let a_id = graph
+        .tree
+        .find_node_by_path(&custom_dir.join("a.bin").to_string_lossy())
+        .unwrap();
+    let b_id = graph
+        .tree
+        .find_node_by_path(&custom_dir.join("b.zip").to_string_lossy())
+        .unwrap();
+    assert_eq!(graph.decision_of(a_id).and_then(|d| d.app_id()), Some("blender"));
+    assert!(matches!(
+        graph.decision_of(b_id),
+        Some(AttributionDecision::NonApp {
+            category: NonAppCategory::Archives,
+            ..
+        })
+    ));
+
+    // 2. 验证 F-02：同应用下 0 B 开始菜单同名空壳目录被过滤，不产生重复子单元
+    let mut f02_apps = vec![make_app(
+        "maple",
+        "冒险岛online",
+        Some("Shulong"),
+        Some(r"D:\Games\冒险岛online"),
+        None,
+        InstallSource::RegistrySystem,
+    )];
+    let mut f02_units = vec![
+        make_unit(
+            r"D:\Games\冒险岛online",
+            "冒险岛online",
+            true,
+            ScanRootKind::AppInstallLocation,
+            10_000,
+            None,
+        ),
+        make_unit(
+            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\冒险岛online",
+            "冒险岛online",
+            true,
+            ScanRootKind::StartMenu,
+            0,
+            None,
+        ),
+    ];
+    f02_units[1].file_count = 0;
+
+    classify_and_attribute_with_anchors(&mut f02_apps, &mut f02_units, &[], &anchors, &UserRules::default());
+    assert_eq!(
+        f02_apps[0].attributed_unit_ids.len(),
+        1,
+        "F-02：0 B 空壳开始菜单同名目录应被去重，不重复挂在应用下"
+    );
+
+    // 3. 验证规则变更后 recompute_report_full 零读盘原地重算且守恒保持精确
+    let report = recompute_report(apps.clone(), f02_units, &[], &rules, vec![], 10);
+    let mut report_with_graph = report;
+    report_with_graph.volume_graphs = vec![graph];
+    report_with_graph.authority_anchors = anchors;
+
+    let mut updated_rules = rules.clone();
+    updated_rules.path_non_app_overrides.insert(
+        normalize_path_key(&root.join("CustomRuleRoot").to_string_lossy()),
+        NonAppCategory::PersonalDocuments,
+    );
+    updated_rules
+        .path_app_overrides
+        .remove(&normalize_path_key(&root.join("CustomRuleRoot").to_string_lossy()));
+
+    let recomputed = recompute_report_full(report_with_graph, &updated_rules);
+    assert_eq!(recomputed.volume_graphs.len(), 1);
+    assert!(recomputed.volume_graphs[0].conservation.is_exact());
+    let updated_a = recomputed.volume_graphs[0].decision_of(a_id).unwrap();
+    assert!(matches!(
+        updated_a,
+        AttributionDecision::NonApp {
+            category: NonAppCategory::PersonalDocuments,
+            ..
+        }
+    ));
+}
