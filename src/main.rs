@@ -19,6 +19,16 @@ fn main() {
         return;
     }
 
+    // 命令行全盘目录树测速与空间守恒诊断模式：--scan-volume <路径或盘符>
+    if let Some(target) = args
+        .windows(2)
+        .find(|w| w[0] == "--scan-volume")
+        .map(|w| w[1].clone())
+    {
+        run_cli_volume_scan(&target);
+        return;
+    }
+
     let initial_view = args
         .windows(2)
         .find(|w| w[0] == "--view")
@@ -160,6 +170,90 @@ fn run_cli_summary(verbose: bool) {
             .take(15)
         {
             println!("  {} | {} | ext={:?} | {}", u.name, format_bytes(u.size_bytes), u.dominant_extension, u.path);
+        }
+    }
+}
+
+fn run_cli_volume_scan(target: &str) {
+    use std::path::Path;
+    use win_software_mgr::fs_tree::{
+        WalkOptions, compute_volume_accounting, list_local_fixed_drives, walk_directory_to_tree,
+    };
+
+    println!("=== WinAtlas 全盘紧凑目录树测速与空间守恒诊断 ===");
+    println!("本机固定磁盘:");
+    for d in list_local_fixed_drives() {
+        println!(
+            "  {} [{} / {}] 已用 {} / 总计 {} (可用 {})",
+            d.root_path,
+            if d.label.is_empty() { "未命名" } else { &d.label },
+            if d.file_system.is_empty() { "未知" } else { &d.file_system },
+            format_bytes(d.used_bytes),
+            format_bytes(d.total_bytes),
+            format_bytes(d.free_bytes),
+        );
+    }
+
+    let opts = if win_software_mgr::fs_tree::is_volume_root_path(target) {
+        WalkOptions::for_volume()
+    } else {
+        WalkOptions::default()
+    };
+    let tree = walk_directory_to_tree(Path::new(target), &opts);
+    let acc = compute_volume_accounting(&tree);
+    println!("\n扫描目标: {}", acc.root_path);
+    println!("扫描后端: {}", acc.backend_name);
+    println!("总耗时: {} ms", acc.scan_duration_ms);
+    println!(
+        "节点总数: {} (文件 {}, 目录 {})",
+        acc.total_nodes, acc.total_files, acc.total_dirs
+    );
+    println!(
+        "紧凑树内存占用: {} (单节点平均 {:.1} B)",
+        format_bytes(acc.memory_footprint_bytes as u64),
+        if acc.total_nodes > 0 {
+            acc.memory_footprint_bytes as f64 / acc.total_nodes as f64
+        } else {
+            0.0
+        }
+    );
+    println!("实测扫描总量: {}", format_bytes(acc.scanned_bytes));
+    println!(
+        "硬链接去重: {} 份重复引用，避免虚高 {}",
+        acc.hardlink_dedup_count,
+        format_bytes(acc.hardlink_saved_bytes)
+    );
+    println!(
+        "跳过目录联接/重解析点: {} 处，无权限受保护目录: {} 处",
+        acc.reparse_skipped_count, acc.access_denied_dirs
+    );
+    if acc.is_volume_root {
+        println!(
+            "卷空间核对: 卷已用 {} = 实测扫描 {} + 无权限/元数据差额 {}{}",
+            format_bytes(acc.volume_used_bytes),
+            format_bytes(acc.scanned_bytes),
+            format_bytes(acc.protected_or_metadata_bytes),
+            if acc.sparse_or_compressed_excess_bytes > 0 {
+                format!(
+                    "（稀疏/压缩逻辑超出 {}）",
+                    format_bytes(acc.sparse_or_compressed_excess_bytes)
+                )
+            } else {
+                String::new()
+            }
+        );
+    }
+    if let Some(root_id) = tree.root_id() {
+        println!("\n顶层占用前 10 项:");
+        for child_id in tree.children_sorted_by_size(root_id).into_iter().take(10) {
+            if let Some(node) = tree.node(child_id) {
+                println!(
+                    "  {:>10} | {:>7} 文件 | {}",
+                    format_bytes(node.subtree_size),
+                    node.subtree_files,
+                    tree.node_name(child_id)
+                );
+            }
         }
     }
 }

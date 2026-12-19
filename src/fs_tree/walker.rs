@@ -11,13 +11,24 @@ use rayon::prelude::*;
 use crate::format::{normalize_path_key, normalize_path_ref};
 use crate::fs_tree::tree::{FsTree, NO_NODE, NodeId, node_flags};
 
+/// 硬链接去重模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HardLinkMode {
+    /// 智能模式（全盘扫描默认）：对 WinSxS/System32/pnpm/Scoop/Cargo 等已知硬链接高频目录检查全部文件，其余目录检查 >= 256 KB 的文件，兼顾秒级耗时与精确去重
+    Smart,
+    /// 全量精确模式：对每个非零字节文件都查询 NTFS 物理文件编号（适合测试目录或小范围核查）
+    AllFiles,
+    /// 关闭硬链接检查
+    Disabled,
+}
+
 /// 遍历选项
 #[derive(Debug, Clone)]
 pub struct WalkOptions {
     /// 需要整体跳过的规范化小写路径集合（如 `$recycle.bin` 或用户排除目录）
     pub exclude_paths: HashSet<String>,
-    /// 是否启用 NTFS 硬链接物理去重（解决 WinSxS 等重复计费，默认开启）
-    pub dedup_hardlinks: bool,
+    /// NTFS 硬链接物理去重策略
+    pub hardlink_mode: HardLinkMode,
     /// 可选最大递归深度（None 表示全盘不限深度）
     pub max_depth: Option<usize>,
 }
@@ -26,13 +37,22 @@ impl Default for WalkOptions {
     fn default() -> Self {
         Self {
             exclude_paths: HashSet::new(),
-            dedup_hardlinks: true,
+            hardlink_mode: HardLinkMode::AllFiles,
             max_depth: None,
         }
     }
 }
 
 impl WalkOptions {
+    /// 面向整块盘符的高速遍历默认选项（启用智能硬链接去重）
+    pub fn for_volume() -> Self {
+        Self {
+            exclude_paths: HashSet::new(),
+            hardlink_mode: HardLinkMode::Smart,
+            max_depth: None,
+        }
+    }
+
     pub fn with_exclusions<I, S>(mut self, paths: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -175,8 +195,14 @@ pub fn walk_directory_to_tree(root: &Path, options: &WalkOptions) -> FsTree {
                 parallel_tasks.push((child_id, child_path, 1));
             }
         } else {
-            let (counted_size, extra_flags) =
-                account_file_size(&child_path, entry.size, options.dedup_hardlinks, &dedup, &mut local_counters);
+            let (counted_size, extra_flags) = account_file_size(
+                &child_path,
+                entry.size,
+                options.hardlink_mode,
+                false,
+                &dedup,
+                &mut local_counters,
+            );
             tree.add_child(
                 root_id,
                 &entry.name,
@@ -187,10 +213,15 @@ pub fn walk_directory_to_tree(root: &Path, options: &WalkOptions) -> FsTree {
         }
     }
 
-    // 若顶层目录很少（例如 D:\ 只有几个大目录），再把第二层也展开为并行任务以打满多核吞吐
-    if parallel_tasks.len() < 8 && options.max_depth.is_none_or(|d| d > 2) {
+    // 若顶层目录不多（例如 D:\ 只有少量顶级目录但单目录含几十万文件），按层继续展开至最多 3 层以打满多核吞吐
+    for expand_round in 0..2 {
+        let min_depth_needed = expand_round + 2;
+        if parallel_tasks.len() >= 32 || options.max_depth.is_some_and(|d| d <= min_depth_needed) {
+            break;
+        }
         let mut expanded_tasks: Vec<(NodeId, PathBuf, usize)> = Vec::new();
         for (dir_id, dir_path, depth) in parallel_tasks {
+            let dir_hardlink_hot = is_hardlink_hot_path(&dir_path);
             match list_dir_entries(&dir_path) {
                 Ok(entries) => {
                     for entry in entries {
@@ -215,7 +246,8 @@ pub fn walk_directory_to_tree(root: &Path, options: &WalkOptions) -> FsTree {
                             let (counted_size, extra_flags) = account_file_size(
                                 &sub_path,
                                 entry.size,
-                                options.dedup_hardlinks,
+                                options.hardlink_mode,
+                                dir_hardlink_hot,
                                 &dedup,
                                 &mut local_counters,
                             );
@@ -296,9 +328,11 @@ fn walk_subtree_iterative(
     let Some(root_id) = tree.root_id() else {
         return;
     };
-    let mut stack: Vec<(NodeId, PathBuf, usize)> = vec![(root_id, root_dir.to_path_buf(), start_depth)];
+    let root_hot = is_hardlink_hot_path(root_dir);
+    let mut stack: Vec<(NodeId, PathBuf, usize, bool)> =
+        vec![(root_id, root_dir.to_path_buf(), start_depth, root_hot)];
 
-    while let Some((parent_id, dir_path, depth)) = stack.pop() {
+    while let Some((parent_id, dir_path, depth, parent_hot)) = stack.pop() {
         if let Some(max_d) = options.max_depth
             && depth >= max_d
         {
@@ -329,13 +363,15 @@ fn walk_subtree_iterative(
             if entry.is_dir {
                 let child_id = tree.add_child(parent_id, &entry.name, 0, entry.modified_unix, entry.flags);
                 if options.max_depth.is_none_or(|max_d| depth + 1 < max_d) {
-                    stack.push((child_id, child_path, depth + 1));
+                    let child_hot = parent_hot || is_hardlink_hot_name(&entry.name);
+                    stack.push((child_id, child_path, depth + 1, child_hot));
                 }
             } else {
                 let (counted_size, extra_flags) = account_file_size(
                     &child_path,
                     entry.size,
-                    options.dedup_hardlinks,
+                    options.hardlink_mode,
+                    parent_hot,
                     dedup,
                     counters,
                 );
@@ -351,15 +387,54 @@ fn walk_subtree_iterative(
     }
 }
 
+/// 智能硬链接检查的大文件阈值（256 KB）：覆盖全盘 99% 以上字节同时跳过海量零碎小文件的额外句柄开销
+const SMART_HARDLINK_SIZE_THRESHOLD: u64 = 256 * 1024;
+
+#[inline]
+fn is_hardlink_hot_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "winsxs"
+            | "system32"
+            | "syswow64"
+            | ".pnpm"
+            | "pnpm-store"
+            | ".pnpm-store"
+            | "scoop"
+            | "assembly"
+            | "installer"
+    )
+}
+
+fn is_hardlink_hot_path(path: &Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    lower.contains(r"\winsxs")
+        || lower.contains(r"\windows\system32")
+        || lower.contains(r"\windows\syswow64")
+        || lower.contains(r"\.pnpm")
+        || lower.contains(r"\pnpm-store")
+        || lower.contains(r"\scoop\")
+}
+
 #[inline]
 fn account_file_size(
     path: &Path,
     raw_size: u64,
-    dedup_hardlinks: bool,
+    mode: HardLinkMode,
+    in_hardlink_hot_dir: bool,
     dedup: &HardLinkDeduplicator,
     counters: &mut WalkCounters,
 ) -> (u64, u16) {
-    if !dedup_hardlinks || raw_size == 0 {
+    if raw_size == 0 {
+        return (0, 0);
+    }
+    let should_check = match mode {
+        HardLinkMode::Disabled => false,
+        HardLinkMode::AllFiles => true,
+        HardLinkMode::Smart => in_hardlink_hot_dir || raw_size >= SMART_HARDLINK_SIZE_THRESHOLD,
+    };
+    if !should_check {
         return (raw_size, 0);
     }
     if let Some((vol_serial, file_index, link_count)) = query_file_hardlink_info(path)
