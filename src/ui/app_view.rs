@@ -10,13 +10,16 @@ use gpui::{
 
 use crate::actions::{launch_executable, reveal_in_explorer};
 use crate::catalog::git_store::GitCatalogStore;
-use crate::format::{format_bytes, normalize_path_key};
-use crate::fs_tree::{LocalDriveInfo, NO_NODE, NodeId, list_local_fixed_drives};
+use crate::format::{format_bytes, format_count, normalize_path_key};
+use crate::fs_tree::{
+    FastChannelStatus, LocalDriveInfo, NO_NODE, NodeId, ScanProgressSnapshot, ScanProgressTracker,
+    list_local_fixed_drives, probe_fast_channels,
+};
 use crate::model::{
     FunctionCategory, GitCommitEntry, InstallSource, NonAppCategory, ScanReport, ScanScopeConfig,
     SnapshotDiff, UserRules,
 };
-use crate::scanner::{recompute_report_full, run_full_scan};
+use crate::scanner::{recompute_report_full, run_full_scan_with_progress};
 use crate::ui::apps_pane::render_apps_pane;
 use crate::ui::attribution_bar::render_attribution_bar;
 use crate::ui::disk_tree_pane::render_disk_tree_pane;
@@ -109,6 +112,8 @@ pub struct WinAtlasApp {
     selected_volume_idx: usize,
     expanded_tree_nodes: HashSet<(usize, NodeId)>,
     available_drives: Vec<LocalDriveInfo>,
+    fast_channel_status: FastChannelStatus,
+    scan_progress: Option<ScanProgressSnapshot>,
 }
 
 impl WinAtlasApp {
@@ -156,6 +161,10 @@ impl WinAtlasApp {
         })
         .detach();
 
+        let available_drives = list_local_fixed_drives();
+        let fast_channel_status =
+            probe_fast_channels(available_drives.first().map(|d| d.root_path.as_str()));
+
         let mut app = Self {
             focus_handle: cx.focus_handle(),
             store,
@@ -182,7 +191,9 @@ impl WinAtlasApp {
             custom_dir_input,
             selected_volume_idx: 0,
             expanded_tree_nodes: HashSet::new(),
-            available_drives: list_local_fixed_drives(),
+            available_drives,
+            fast_channel_status,
+            scan_progress: None,
         };
 
         app.start_scan(cx);
@@ -195,7 +206,10 @@ impl WinAtlasApp {
             return;
         }
         self.is_scanning = true;
-        self.status_notice = "正在并发扫描注册表、快捷方式、便携应用与文件目录...".to_string();
+        let tracker = std::sync::Arc::new(ScanProgressTracker::new(None));
+        self.scan_progress = Some(tracker.snapshot());
+        self.status_notice = "阶段 1/3：正在采集 Windows 注册表、商店、游戏平台与便携应用锚点..."
+            .to_string();
         cx.notify();
 
         let config = self.scope_config.clone();
@@ -205,10 +219,11 @@ impl WinAtlasApp {
         // Windows EcoQoS 低优先级被 Rayon 线程池继承导致扫描变慢 3 倍以上
         let result_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
         let worker_slot = std::sync::Arc::clone(&result_slot);
+        let worker_tracker = std::sync::Arc::clone(&tracker);
         std::thread::Builder::new()
             .name("winatlas-scanner".to_string())
             .spawn(move || {
-                let report = run_full_scan(&config, &rules);
+                let report = run_full_scan_with_progress(&config, &rules, Some(&worker_tracker));
                 if let Ok(mut guard) = worker_slot.lock() {
                     *guard = Some(report);
                 }
@@ -222,6 +237,30 @@ impl WinAtlasApp {
                 {
                     break rep;
                 }
+                let snap = tracker.snapshot();
+                let _ = this.update(cx, |this, cx| {
+                    if this.scan_progress.as_ref() != Some(&snap) {
+                        let target_suffix = if snap.current_target.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {}", snap.current_target)
+                        };
+                        this.status_notice = if snap.scanned_files > 0 || snap.scanned_dirs > 0 {
+                            format!(
+                                "{}{} ｜ 已扫 {} 文件 / {} 目录（{}）",
+                                snap.stage.label(),
+                                target_suffix,
+                                format_count(snap.scanned_files),
+                                format_count(snap.scanned_dirs),
+                                format_bytes(snap.scanned_bytes)
+                            )
+                        } else {
+                            format!("{}{}", snap.stage.label(), target_suffix)
+                        };
+                        this.scan_progress = Some(snap);
+                        cx.notify();
+                    }
+                });
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(80))
                     .await;
@@ -270,6 +309,7 @@ impl WinAtlasApp {
                 );
                 this.report = Some(report);
                 this.is_scanning = false;
+                this.scan_progress = None;
                 cx.notify();
             });
         })
@@ -415,6 +455,30 @@ impl WinAtlasApp {
         if rescan_immediately {
             self.start_scan(cx);
         }
+    }
+
+    pub fn toggle_index_cache(&mut self, cx: &mut Context<Self>) {
+        self.scope_config.enable_index_cache = !self.scope_config.enable_index_cache;
+        let _ = self.store.save_config(&self.scope_config);
+        self.has_uncommitted_catalog = self.store.has_uncommitted_changes();
+        self.status_notice = if self.scope_config.enable_index_cache {
+            "已启用本地增量索引缓存并写入 config.toml".to_string()
+        } else {
+            "已关闭本地增量索引缓存，下次扫描将全量重建树".to_string()
+        };
+        cx.notify();
+    }
+
+    pub fn toggle_fast_channel(&mut self, cx: &mut Context<Self>) {
+        self.scope_config.prefer_fast_channel = !self.scope_config.prefer_fast_channel;
+        let _ = self.store.save_config(&self.scope_config);
+        self.has_uncommitted_catalog = self.store.has_uncommitted_changes();
+        self.status_notice = if self.scope_config.prefer_fast_channel {
+            "已开启优先尝试极速只读通道（不可用时自动无感回退）".to_string()
+        } else {
+            "已切换为仅使用免管理员并发扫描通道".to_string()
+        };
+        cx.notify();
     }
 
     /// 将目录树中的某个文件夹标为/取消「多应用容器目录」，写入 rules.toml 并即时重算归属图
@@ -810,8 +874,12 @@ impl Render for WinAtlasApp {
                     ),
             );
 
-        let attribution_bar =
-            render_attribution_bar(self.report.as_ref(), self.is_scanning, cx);
+        let attribution_bar = render_attribution_bar(
+            self.report.as_ref(),
+            self.is_scanning,
+            self.scan_progress.as_ref(),
+            cx,
+        );
 
         let sidebar = render_sidebar(
             self.active_view,
@@ -831,6 +899,8 @@ impl Render for WinAtlasApp {
                 &self.snapshot_diff,
                 &self.scope_config,
                 &self.rules,
+                &self.available_drives,
+                &self.fast_channel_status,
                 &self.snapshot_note_input,
                 &self.custom_dir_input,
                 cx,

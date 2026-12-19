@@ -2,7 +2,8 @@
 
 use gpui::{AnyElement, Context, Entity, div, prelude::*, px, rgb};
 
-use crate::format::{format_bytes, format_signed_bytes};
+use crate::format::{format_bytes, format_signed_bytes, normalize_path_key};
+use crate::fs_tree::{FastChannelStatus, LocalDriveInfo};
 use crate::model::{GitCommitEntry, ScanScopeConfig, SnapshotDiff, UserRules};
 use crate::ui::app_view::WinAtlasApp;
 use crate::ui::text_input::TextInput;
@@ -17,6 +18,8 @@ pub fn render_git_pane(
     diff: &SnapshotDiff,
     scope_config: &ScanScopeConfig,
     rules: &UserRules,
+    available_drives: &[LocalDriveInfo],
+    fast_channel_status: &FastChannelStatus,
     snapshot_note_input: &Entity<TextInput>,
     custom_dir_input: &Entity<TextInput>,
     cx: &mut Context<WinAtlasApp>,
@@ -355,6 +358,254 @@ pub fn render_git_pane(
                 .into_any_element()
         });
 
+    // 5.2.2 本机固定盘符全盘索引勾选卡片与极速只读通道状态（仅列固定磁盘，不自动勾选网络盘/U盘）
+    let full_drives_card = div()
+        .w_full()
+        .p(px(16.0))
+        .rounded(px(8.0))
+        .bg(rgb(theme::BG_PANEL))
+        .border_1()
+        .border_color(rgb(theme::BORDER_SUBTLE))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(color_dot(theme::ACCENT_CERULEAN, 8.5))
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme::TEXT_PRIMARY))
+                                        .child("本机固定盘符全盘索引（支持百万级目录树与单文件反查）"),
+                                )
+                                .child(badge_pill(
+                                    fast_channel_status.recommended_backend.label(),
+                                    theme::ACCENT_CERULEAN,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child(fast_channel_status.summary_label.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("btn-scan-selected-drives")
+                        .flex_none()
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(theme::ACCENT_COBALT))
+                        .hover(|s| s.opacity(0.9))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(theme::TEXT_ON_PRIMARY))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.start_scan(cx);
+                        }))
+                        .child(format!(
+                            "按已选盘符扫描 ({})",
+                            scope_config.full_scan_drives.len()
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(px(10.0))
+                .children(available_drives.iter().enumerate().map(|(i, drive)| {
+                    let norm_root = normalize_path_key(&drive.root_path);
+                    let is_checked = scope_config
+                        .full_scan_drives
+                        .iter()
+                        .any(|d| normalize_path_key(d) == norm_root);
+                    let drive_root = drive.root_path.clone();
+                    let used_ratio = if drive.total_bytes > 0 {
+                        (drive.used_bytes as f32 / drive.total_bytes as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    div()
+                        .id(("git-drive-card", i))
+                        .w(px(268.0))
+                        .p(px(11.0))
+                        .rounded(px(7.0))
+                        .bg(if is_checked {
+                            rgb(theme::BG_CARD_ACTIVE)
+                        } else {
+                            rgb(theme::BG_CARD)
+                        })
+                        .border_1()
+                        .border_color(if is_checked {
+                            rgb(theme::ACCENT_CERULEAN)
+                        } else {
+                            rgb(theme::BORDER_SUBTLE)
+                        })
+                        .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                        .cursor_pointer()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_full_scan_drive(&drive_root, false, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(rgb(theme::TEXT_PRIMARY))
+                                                .child(if drive.label.is_empty() {
+                                                    drive.root_path.clone()
+                                                } else {
+                                                    format!(
+                                                        "{} {}",
+                                                        drive.root_path, drive.label
+                                                    )
+                                                }),
+                                        )
+                                        .child(badge_pill(
+                                            drive.file_system.clone(),
+                                            0x64748B,
+                                        )),
+                                )
+                                .child(badge_pill(
+                                    if is_checked { "已勾选" } else { "未勾选" },
+                                    if is_checked {
+                                        theme::ACCENT_CERULEAN
+                                    } else {
+                                        0x94A3B8
+                                    },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(6.0))
+                                .rounded(px(3.0))
+                                .bg(rgb(theme::BG_TRACK))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(px((used_ratio * 244.0).max(4.0)))
+                                        .bg(rgb(if used_ratio > 0.85 {
+                                            theme::ACCENT_ROSE
+                                        } else {
+                                            theme::ACCENT_CERULEAN
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family(theme::FONT_MONO)
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child(format!(
+                                    "已用 {} / {} · 可用 {}",
+                                    format_bytes(drive.used_bytes),
+                                    format_bytes(drive.total_bytes),
+                                    format_bytes(drive.free_bytes)
+                                )),
+                        )
+                })),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.0))
+                .pt(px(2.0))
+                .child(
+                    div()
+                        .id("toggle-index-cache")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(if scope_config.enable_index_cache {
+                            rgb(theme::BG_CARD_ACTIVE)
+                        } else {
+                            rgb(theme::BG_INPUT)
+                        })
+                        .border_1()
+                        .border_color(if scope_config.enable_index_cache {
+                            rgb(theme::ACCENT_EMERALD)
+                        } else {
+                            rgb(theme::BORDER_SUBTLE)
+                        })
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_index_cache(cx);
+                        }))
+                        .child(if scope_config.enable_index_cache {
+                            "本地增量索引缓存：已启用（二次启动秒级复扫）"
+                        } else {
+                            "本地增量索引缓存：已关闭（每次全量扫描）"
+                        }),
+                )
+                .child(
+                    div()
+                        .id("toggle-fast-channel")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(if scope_config.prefer_fast_channel {
+                            rgb(theme::BG_CARD_ACTIVE)
+                        } else {
+                            rgb(theme::BG_INPUT)
+                        })
+                        .border_1()
+                        .border_color(if scope_config.prefer_fast_channel {
+                            rgb(theme::ACCENT_CERULEAN)
+                        } else {
+                            rgb(theme::BORDER_SUBTLE)
+                        })
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_fast_channel(cx);
+                        }))
+                        .child(if scope_config.prefer_fast_channel {
+                            "极速只读通道（Everything/MFT）：优先尝试"
+                        } else {
+                            "极速只读通道：仅使用免管理员并发扫描"
+                        }),
+                ),
+        );
+
     // 扫描范围与自定义目录配置
     let scope_card = div()
         .w_full()
@@ -563,10 +814,11 @@ pub fn render_git_pane(
                         .text_size(px(12.0))
                         .text_color(rgb(theme::TEXT_SECONDARY))
                         .child(format!(
-                            "功能分类覆盖 {} 条 · 路径归属覆盖 {} 条 · 非应用分类覆盖 {} 条 · 扩展名规则 {} 条",
+                            "功能分类覆盖 {} 条 · 路径归属覆盖 {} 条 · 非应用分类覆盖 {} 条 · 多应用容器 {} 条 · 扩展名规则 {} 条",
                             rules.app_function_overrides.len(),
                             rules.path_app_overrides.len(),
                             rules.path_non_app_overrides.len(),
+                            rules.container_directories.len(),
                             rules.extension_non_app_overrides.len()
                         )),
                 ),
@@ -593,6 +845,7 @@ pub fn render_git_pane(
                         .child(diff_card)
                         .child(commits_card),
                 )
+                .child(full_drives_card)
                 .child(scope_card)
                 .child(rules_summary_card),
         )
