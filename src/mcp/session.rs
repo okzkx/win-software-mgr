@@ -8,6 +8,7 @@ use anyhow::Result;
 
 use crate::actions::audit_log::AuditLogStore;
 use crate::actions::organize::OrganizePlan;
+use crate::actions::recycle_bin::CleanupPlan;
 use crate::actions::safety::PathSafetyGuard;
 use crate::catalog::git_store::{GitCatalogStore, build_snapshot_from_report, diff_snapshots};
 use crate::fs_tree::default_cache_dir;
@@ -37,6 +38,8 @@ pub struct McpSession {
     report: Option<ScanReport>,
     /// 待确认的一次性归档预览计划表（执行后立即消耗防重放）
     organize_plans: HashMap<String, OrganizePlan>,
+    /// 待确认的一次性清理预览计划表（执行后立即消耗防重放）
+    cleanup_plans: HashMap<String, CleanupPlan>,
 }
 
 impl McpSession {
@@ -63,6 +66,7 @@ impl McpSession {
             rules,
             report: None,
             organize_plans: HashMap::new(),
+            cleanup_plans: HashMap::new(),
         }
     }
 
@@ -156,6 +160,18 @@ impl McpSession {
 
     pub fn get_organize_plan(&self, plan_id: &str) -> Option<&OrganizePlan> {
         self.organize_plans.get(plan_id)
+    }
+
+    pub fn store_cleanup_plan(&mut self, plan: CleanupPlan) {
+        self.cleanup_plans.insert(plan.plan_id.clone(), plan);
+    }
+
+    pub fn take_cleanup_plan(&mut self, plan_id: &str) -> Option<CleanupPlan> {
+        self.cleanup_plans.remove(plan_id)
+    }
+
+    pub fn get_cleanup_plan(&self, plan_id: &str) -> Option<&CleanupPlan> {
+        self.cleanup_plans.get(plan_id)
     }
 
     /// 从磁盘只读重新加载最新配置与规则（若桌面端有更新）

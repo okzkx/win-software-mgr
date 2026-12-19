@@ -10,6 +10,7 @@ use crate::mcp::protocol::{
 };
 use crate::mcp::session::McpSession;
 use crate::mcp::tools_catalog::{catalog_tool_definitions, dispatch_catalog_tool};
+use crate::mcp::tools_cleanup::{cleanup_tool_definitions, dispatch_cleanup_tool};
 use crate::mcp::tools_organize::{dispatch_organize_tool, organize_tool_definitions};
 use crate::mcp::tools_readonly::{dispatch_readonly_tool, readonly_tool_definitions};
 
@@ -44,6 +45,7 @@ impl McpServer {
         let mut tools = readonly_tool_definitions();
         tools.extend(catalog_tool_definitions());
         tools.extend(organize_tool_definitions());
+        tools.extend(cleanup_tool_definitions());
         tools
     }
 
@@ -206,6 +208,9 @@ impl McpServer {
         if let Some(res) = dispatch_catalog_tool(&mut self.session, name, args) {
             return Some(res);
         }
-        dispatch_organize_tool(&mut self.session, name, args)
+        if let Some(res) = dispatch_organize_tool(&mut self.session, name, args) {
+            return Some(res);
+        }
+        dispatch_cleanup_tool(&mut self.session, name, args)
     }
 }
