@@ -13,6 +13,34 @@ use win_software_mgr::ui::text_input::bind_input_keys;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
 
+    // 打印可直接粘贴进 Agy（Antigravity）及其他标准本地 MCP 客户端的配置 JSON 片段
+    if args.iter().any(|a| a == "--mcp-config-snippet") {
+        let exe = std::env::current_exe()
+            .unwrap_or_else(|_| std::path::PathBuf::from("win-software-mgr.exe"));
+        let snippet = win_software_mgr::mcp::build_mcp_config_snippet(&exe);
+        match serde_json::to_string_pretty(&snippet) {
+            Ok(text) => println!("{text}"),
+            Err(err) => {
+                eprintln!("[WinAtlas MCP] 生成配置片段失败: {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // 标准 MCP stdio 服务模式（无桌面窗口，stdout 专用于 JSON-RPC 2.0 报文，日志仅输出到 stderr）
+    if args.iter().any(|a| a == "--mcp") {
+        let catalog_dir = args
+            .windows(2)
+            .find(|w| w[0] == "--catalog-dir")
+            .map(|w| std::path::PathBuf::from(&w[1]));
+        if let Err(err) = win_software_mgr::mcp::run_stdio_server(catalog_dir) {
+            eprintln!("[WinAtlas MCP] 服务异常退出: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     // 命令行诊断模式：快速打印本机真实扫描汇总（用于冒烟验收与脚本联动）
     if args.iter().any(|a| a == "--scan-summary") {
         run_cli_summary(args.iter().any(|a| a == "--verbose"));
