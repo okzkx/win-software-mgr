@@ -3,6 +3,7 @@
 pub mod filesystem;
 pub mod portable_git;
 pub mod shortcut_pe;
+pub mod steam;
 pub mod windows_registry;
 
 use std::collections::{HashMap, HashSet};
@@ -17,11 +18,14 @@ use crate::model::{
     AppRecord, FileUnit, FunctionCategory, InstallSource, ScanReport, ScanRootKind,
     ScanScopeConfig, UserRules,
 };
-use crate::scanner::filesystem::{build_scan_roots, scan_file_units};
+use crate::scanner::filesystem::{
+    build_scan_roots, scan_additional_install_dirs, scan_file_units_with_exclusions,
+};
 use crate::scanner::portable_git::{
     discover_package_manager_apps, find_primary_executable, looks_like_installer_filename,
 };
 use crate::scanner::shortcut_pe::{ResolvedShortcut, scan_shortcuts_in_dirs};
+use crate::scanner::steam::{SteamAppManifest, discover_steam_manifests};
 use crate::scanner::windows_registry::{
     AppPathsMap, extract_dir_from_uninstall_command, scan_app_paths, scan_uninstall_registry,
 };
@@ -34,15 +38,63 @@ pub fn run_full_scan(config: &ScanScopeConfig, rules: &UserRules) -> ScanReport 
     let app_paths = scan_app_paths();
     let shortcuts = collect_standard_shortcuts(config);
     let pkg_apps = discover_package_manager_apps();
+    let steam_manifests = discover_steam_manifests();
+
+    let mut apps = build_canonical_apps(
+        raw_registry_apps,
+        &app_paths,
+        &shortcuts,
+        pkg_apps,
+        &steam_manifests,
+    );
+
+    // 收集所有已发现应用的有效安装目录以及 Steam common 根目录作为嵌套排除边界（避免启动器重复累加内部游戏大小）
+    let mut known_app_install_keys: HashSet<String> = apps
+        .iter()
+        .filter_map(|a| a.install_location.as_deref())
+        .map(normalize_path_key)
+        .filter(|k| is_safe_app_install_dir(k))
+        .collect();
+    for steam_lib in steam::find_steam_library_roots() {
+        known_app_install_keys.insert(normalize_path_ref(
+            &steam_lib.join("steamapps").join("common"),
+        ));
+    }
 
     let scan_roots = build_scan_roots(config);
     let scanned_root_labels: Vec<String> = scan_roots
         .iter()
         .map(|r| format!("{} ({})", r.label, r.path.to_string_lossy()))
         .collect();
-    let mut file_units = scan_file_units(&scan_roots, config);
+    let mut file_units =
+        scan_file_units_with_exclusions(&scan_roots, config, &known_app_install_keys);
 
-    let mut apps = build_canonical_apps(raw_registry_apps, &app_paths, &shortcuts, pkg_apps);
+    // 补充扫描位于 C 盘默认根之外的应用与游戏本体目录（例如 D:\Steam\steamapps\common\*、D:\Games\* 等）
+    let already_scanned_keys: HashSet<String> = file_units.iter().map(|u| u.id.clone()).collect();
+    let extra_install_targets: Vec<(PathBuf, String)> = apps
+        .iter()
+        .filter_map(|app| {
+            let loc = app.install_location.as_deref()?;
+            let key = normalize_path_key(loc);
+            if !is_safe_app_install_dir(&key) || already_scanned_keys.contains(&key) {
+                return None;
+            }
+            let p = PathBuf::from(loc);
+            if !p.is_dir() {
+                return None;
+            }
+            let label = format_install_root_label(&p);
+            Some((p, label))
+        })
+        .collect();
+    let extra_units = scan_additional_install_dirs(
+        &extra_install_targets,
+        &already_scanned_keys,
+        &known_app_install_keys,
+        config,
+    );
+    file_units.extend(extra_units);
+
     promote_portable_and_git_apps(&file_units, &mut apps);
 
     classifier::classify_and_attribute(&mut apps, &mut file_units, &shortcuts, rules);
@@ -99,8 +151,10 @@ fn build_canonical_apps(
     app_paths: &AppPathsMap,
     shortcuts: &[ResolvedShortcut],
     pkg_apps: Vec<portable_git::PackageManagerApp>,
+    steam_manifests: &HashMap<String, SteamAppManifest>,
 ) -> Vec<AppRecord> {
     let mut by_key: HashMap<String, AppRecord> = HashMap::new();
+    let mut matched_steam_appids: HashSet<String> = HashSet::new();
 
     for raw in raw_registry_apps {
         let canonical_name = raw.display_name.trim().to_string();
@@ -109,6 +163,20 @@ fn build_canonical_apps(
         }
         let mut install_location = raw.install_location.clone();
         let mut executable_path: Option<String> = None;
+        let mut estimated_size_bytes = raw.estimated_size_bytes;
+
+        // 优先使用 Steam appmanifest_<appid>.acf 补全真实跨盘游戏本体路径与体积
+        if let Some(steam_appid) = raw.registry_key_name.strip_prefix("Steam App ")
+            && let Some(manifest) = steam_manifests.get(steam_appid.trim())
+        {
+            matched_steam_appids.insert(manifest.appid.clone());
+            if manifest.install_dir.is_dir() || install_location.is_none() {
+                install_location = Some(manifest.install_dir.to_string_lossy().to_string());
+            }
+            if estimated_size_bytes.is_none() {
+                estimated_size_bytes = manifest.size_on_disk;
+            }
+        }
 
         if let Some(icon) = &raw.display_icon_path {
             let p = Path::new(icon);
@@ -123,10 +191,8 @@ fn build_canonical_apps(
             {
                 let parent_str = parent.to_string_lossy().to_string();
                 let parent_key = normalize_path_key(&parent_str);
-                if parent_key.len() > 3
-                    && !parent_key.contains(r"\windows\installer")
-                    && !parent_key.ends_with(r"\system32")
-                {
+                // 避免把 Steam 的公共图标缓存目录 ...\steam\games 误当成游戏本体路径
+                if is_safe_app_install_dir(&parent_key) {
                     install_location = Some(parent_str);
                 }
             }
@@ -136,6 +202,13 @@ fn build_canonical_apps(
             && let Some(uninstall) = &raw.uninstall_string
         {
             install_location = extract_dir_from_uninstall_command(uninstall);
+        }
+
+        // 若注册表仍指向无效的 Steam 图标缓存目录，直接清空避免误导
+        if let Some(loc) = &install_location
+            && !is_safe_app_install_dir(&normalize_path_key(loc))
+        {
+            install_location = None;
         }
 
         // 用 App Paths 补全主程序路径
@@ -152,10 +225,25 @@ fn build_canonical_apps(
                     if install_location.is_none()
                         && let Some(parent) = Path::new(full_path).parent()
                     {
-                        install_location = Some(parent.to_string_lossy().to_string());
+                        let p_str = parent.to_string_lossy().to_string();
+                        if is_safe_app_install_dir(&normalize_path_key(&p_str)) {
+                            install_location = Some(p_str);
+                        }
                     }
                     break;
                 }
+            }
+        }
+
+        // 若尚未拿到主可执行文件，尝试在真实安装目录中探测主 exe，方便一键启动与精准归属
+        if executable_path.is_none()
+            && let Some(loc) = &install_location
+        {
+            let loc_path = Path::new(loc);
+            if loc_path.is_dir()
+                && let Some(exe) = find_primary_executable(loc_path, &canonical_name)
+            {
+                executable_path = Some(exe.to_string_lossy().to_string());
             }
         }
 
@@ -173,7 +261,7 @@ fn build_canonical_apps(
             executable_path: executable_path.clone(),
             uninstall_command: raw.uninstall_string.clone(),
             install_date: raw.install_date.clone(),
-            estimated_registry_bytes: raw.estimated_size_bytes,
+            estimated_registry_bytes: estimated_size_bytes,
             attributed_bytes: 0,
             attributed_file_count: 0,
             attributed_unit_ids: Vec::new(),
@@ -196,9 +284,41 @@ fn build_canonical_apps(
         if entry.version.is_none() && raw.display_version.is_some() {
             entry.version = raw.display_version;
         }
-        if entry.estimated_registry_bytes.is_none() && raw.estimated_size_bytes.is_some() {
-            entry.estimated_registry_bytes = raw.estimated_size_bytes;
+        if entry.estimated_registry_bytes.is_none() && estimated_size_bytes.is_some() {
+            entry.estimated_registry_bytes = estimated_size_bytes;
         }
+    }
+
+    // 补充仅存在于 Steam appmanifest_*.acf 而未写入注册表的 Steam 游戏/应用
+    for manifest in steam_manifests.values() {
+        if matched_steam_appids.contains(&manifest.appid) || !manifest.install_dir.is_dir() {
+            continue;
+        }
+        let id = format!("steam-{}", manifest.appid);
+        let exe = find_primary_executable(&manifest.install_dir, &manifest.name)
+            .map(|p| p.to_string_lossy().to_string());
+        by_key.entry(id.clone()).or_insert_with(|| AppRecord {
+            id,
+            name: manifest.name.clone(),
+            version: None,
+            publisher: Some("Steam".to_string()),
+            install_source: InstallSource::RegistrySystem,
+            function_category: FunctionCategory::OtherApps,
+            function_overridden: false,
+            function_reason: String::new(),
+            install_location: Some(manifest.install_dir.to_string_lossy().to_string()),
+            executable_path: exe,
+            uninstall_command: None,
+            install_date: None,
+            estimated_registry_bytes: manifest.size_on_disk,
+            attributed_bytes: 0,
+            attributed_file_count: 0,
+            attributed_unit_ids: Vec::new(),
+            role_bytes: Default::default(),
+            shortcuts: Vec::new(),
+            identity_tokens: Vec::new(),
+            git_info: None,
+        });
     }
 
     // 合并 Scoop / 包管理器应用
@@ -228,8 +348,8 @@ fn build_canonical_apps(
         });
     }
 
-    // 将快捷方式挂载到对应应用，若指向未知便携程序则补充为便携应用
-    let mut apps: Vec<AppRecord> = by_key.into_values().collect();
+    // 合并指向完全相同安装目录且名称互为前缀/包含的重复注册表条目（如“冒险岛”与“冒险岛online”）
+    let mut apps = merge_same_install_location_duplicates(by_key.into_values().collect());
     for shortcut in shortcuts {
         let target_key = normalize_path_ref(&shortcut.target_path);
         let target_dir_key = shortcut
@@ -423,6 +543,104 @@ fn promote_portable_and_git_apps(file_units: &[FileUnit], apps: &mut Vec<AppReco
         existing_install_keys.insert(unit_key);
         apps.push(app);
     }
+}
+
+pub fn is_safe_app_install_dir(path_key: &str) -> bool {
+    if path_key.len() <= 3 {
+        return false;
+    }
+    const FORBIDDEN_SUFFIXES: &[&str] = &[
+        r"\program files",
+        r"\program files (x86)",
+        r"\programdata",
+        r"\windows",
+        r"\system32",
+        r"\syswow64",
+        r"\steam\games",
+        r"\steam\steam\games",
+        r"\downloads",
+        r"\desktop",
+        r"\appdata\local",
+        r"\appdata\roaming",
+        r"\appdata\local\programs",
+    ];
+    if FORBIDDEN_SUFFIXES.iter().any(|s| path_key.ends_with(s)) {
+        return false;
+    }
+    if path_key.contains(r"\windows\installer") || path_key.contains(r"\package cache") {
+        return false;
+    }
+    true
+}
+
+fn format_install_root_label(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains(r"\steamapps\common\") {
+        return "Steam 游戏库".to_string();
+    }
+    if lower.contains(r"\wegameapps\") || lower.contains(r"\rail_apps\") {
+        return "WeGame 游戏库".to_string();
+    }
+    if lower.contains(r"\epic games\") {
+        return "Epic 游戏库".to_string();
+    }
+    if let Some(prefix) = raw.get(..2)
+        && prefix.ends_with(':')
+    {
+        return format!("应用安装目录 ({prefix}\\)");
+    }
+    "应用安装目录".to_string()
+}
+
+/// 合并同一安装目录下名称包含重叠的重复卸载条目，避免产生 0 B 重复幽灵项
+fn merge_same_install_location_duplicates(apps: Vec<AppRecord>) -> Vec<AppRecord> {
+    let mut merged: Vec<AppRecord> = Vec::with_capacity(apps.len());
+    for app in apps {
+        let Some(loc) = app.install_location.as_deref() else {
+            merged.push(app);
+            continue;
+        };
+        let loc_key = normalize_path_key(loc);
+        if !is_safe_app_install_dir(&loc_key) {
+            merged.push(app);
+            continue;
+        }
+        let app_name_low = app.name.to_ascii_lowercase();
+        if let Some(existing) = merged.iter_mut().find(|other| {
+            other
+                .install_location
+                .as_deref()
+                .is_some_and(|ol| normalize_path_key(ol) == loc_key)
+                && {
+                    let other_low = other.name.to_ascii_lowercase();
+                    other_low.contains(&app_name_low) || app_name_low.contains(&other_low)
+                }
+        }) {
+            // 保留信息更全的一侧字段
+            if existing.version.is_none() && app.version.is_some() {
+                existing.version = app.version;
+            }
+            if existing.publisher.is_none() && app.publisher.is_some() {
+                existing.publisher = app.publisher;
+            }
+            if existing.executable_path.is_none() && app.executable_path.is_some() {
+                existing.executable_path = app.executable_path;
+            }
+            if existing.estimated_registry_bytes.is_none() && app.estimated_registry_bytes.is_some()
+            {
+                existing.estimated_registry_bytes = app.estimated_registry_bytes;
+            }
+            for s in app.shortcuts {
+                if !existing.shortcuts.contains(&s) {
+                    existing.shortcuts.push(s);
+                }
+            }
+        } else {
+            merged.push(app);
+        }
+    }
+    merged
 }
 
 pub fn populate_identity_tokens(app: &mut AppRecord) {

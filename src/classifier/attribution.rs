@@ -467,7 +467,8 @@ fn infer_role_for_unit(unit: &FileUnit, alias_hint: Option<&str>) -> Attribution
     match unit.root_kind {
         ScanRootKind::ProgramFiles
         | ScanRootKind::UserPrograms
-        | ScanRootKind::PackageManagerRoot => AttributionRole::InstallFiles,
+        | ScanRootKind::PackageManagerRoot
+        | ScanRootKind::AppInstallLocation => AttributionRole::InstallFiles,
         ScanRootKind::StartMenu => AttributionRole::Shortcut,
         ScanRootKind::UserDotDir | ScanRootKind::AppDataRoaming => AttributionRole::Config,
         ScanRootKind::AppDataLocal

@@ -65,6 +65,9 @@ pub fn normalize_path_key(path: &str) -> String {
         .trim_start_matches(r"\\?\")
         .replace('/', "\\");
     let mut normalized = trimmed.to_ascii_lowercase();
+    while normalized.contains("\\\\") {
+        normalized = normalized.replace("\\\\", "\\");
+    }
     while normalized.len() > 3 && normalized.ends_with('\\') {
         normalized.pop();
     }

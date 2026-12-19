@@ -132,6 +132,19 @@ pub fn build_scan_roots(config: &ScanScopeConfig) -> Vec<ScanRootSpec> {
                 false,
             );
         }
+        // 自动纳入全部 Steam 库的 steamapps\common，既统计已装游戏本体，也能揪出卸载后的游戏残留目录
+        for steam_lib in crate::scanner::steam::find_steam_library_roots() {
+            let common = steam_lib.join("steamapps").join("common");
+            let label = format!("Steam 游戏库 ({})", steam_lib.to_string_lossy());
+            push_if_exists(
+                &mut roots,
+                common,
+                ScanRootKind::AppInstallLocation,
+                &label,
+                false,
+                false,
+            );
+        }
     }
 
     if config.scan_app_data {
@@ -294,6 +307,15 @@ fn push_if_exists(
 
 /// 枚举单个扫描根下的候选单元，并并行计算大小、文件样本、Git 信息与 PE 元数据
 pub fn scan_file_units(roots: &[ScanRootSpec], config: &ScanScopeConfig) -> Vec<FileUnit> {
+    scan_file_units_with_exclusions(roots, config, &HashSet::new())
+}
+
+/// 支持排除嵌套子应用目录的并发扫描（防止启动器如 WeGame/Steam 重复计入其内部游戏本体体积）
+pub fn scan_file_units_with_exclusions(
+    roots: &[ScanRootSpec],
+    config: &ScanScopeConfig,
+    excluded_nested_dirs: &HashSet<String>,
+) -> Vec<FileUnit> {
     let mut candidates: Vec<(PathBuf, ScanRootKind, String)> = Vec::new();
     let mut seen_keys: HashSet<String> = HashSet::new();
 
@@ -382,6 +404,43 @@ pub fn scan_file_units(roots: &[ScanRootSpec], config: &ScanScopeConfig) -> Vec<
                 root_label,
                 config.max_walk_depth,
                 config.max_files_per_unit,
+                excluded_nested_dirs,
+            )
+        })
+        .collect()
+}
+
+/// 补充扫描已发现应用位于固定默认根之外的真实安装目录（如 D:\Steam\steamapps\common\*、D:\Games\* 等）
+pub fn scan_additional_install_dirs(
+    install_dirs: &[(PathBuf, String)],
+    already_scanned_keys: &HashSet<String>,
+    excluded_nested_dirs: &HashSet<String>,
+    config: &ScanScopeConfig,
+) -> Vec<FileUnit> {
+    let mut unique_targets: Vec<(PathBuf, String)> = Vec::new();
+    let mut local_seen: HashSet<String> = HashSet::new();
+
+    for (dir, label) in install_dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        let key = normalize_path_ref(dir);
+        if key.len() <= 3 || already_scanned_keys.contains(&key) || !local_seen.insert(key) {
+            continue;
+        }
+        unique_targets.push((dir.clone(), label.clone()));
+    }
+
+    unique_targets
+        .into_par_iter()
+        .filter_map(|(path, label)| {
+            inspect_single_unit(
+                &path,
+                ScanRootKind::AppInstallLocation,
+                label,
+                config.max_walk_depth,
+                config.max_files_per_unit,
+                excluded_nested_dirs,
             )
         })
         .collect()
@@ -419,6 +478,7 @@ fn inspect_single_unit(
     root_label: String,
     max_walk_depth: usize,
     max_files_per_unit: usize,
+    excluded_nested_dirs: &HashSet<String>,
 ) -> Option<FileUnit> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     let is_dir = meta.is_dir();
@@ -494,7 +554,17 @@ fn inspect_single_unit(
     }
 
     let git_info = inspect_git_repo(path);
-    let stats = walk_directory_stats(path, max_walk_depth, max_files_per_unit);
+    let effective_max_files = if matches!(root_kind, ScanRootKind::AppInstallLocation) {
+        max_files_per_unit.max(60_000)
+    } else {
+        max_files_per_unit
+    };
+    let stats = walk_directory_stats(
+        path,
+        max_walk_depth,
+        effective_max_files,
+        excluded_nested_dirs,
+    );
 
     // 仅当目录内实际存在 .exe 时读取 PE 元数据，跳过纯缓存/数据目录显著提速
     let pe = if stats.has_executable {
@@ -546,7 +616,13 @@ struct DirWalkStats {
     has_cache_or_log_signals: bool,
 }
 
-fn walk_directory_stats(root: &Path, max_depth: usize, max_files: usize) -> DirWalkStats {
+fn walk_directory_stats(
+    root: &Path,
+    max_depth: usize,
+    max_files: usize,
+    excluded_nested_dirs: &HashSet<String>,
+) -> DirWalkStats {
+    let root_key = normalize_path_ref(root);
     let mut stats = DirWalkStats {
         size_bytes: 0,
         file_count: 0,
@@ -580,12 +656,20 @@ fn walk_directory_stats(root: &Path, max_depth: usize, max_files: usize) -> DirW
             let fname_lower = raw_name.to_string_lossy().to_ascii_lowercase();
 
             if meta.is_dir() {
+                let child_path = entry.path();
+                // 跳过本身已是独立已发现应用安装目录的子树，避免启动器（WeGame/Steam）重复统计其内部游戏体积
+                if !excluded_nested_dirs.is_empty() {
+                    let child_key = normalize_path_ref(&child_path);
+                    if child_key != root_key && excluded_nested_dirs.contains(&child_key) {
+                        continue;
+                    }
+                }
                 stats.dir_count += 1;
                 if CACHE_DIR_HINTS.iter().any(|h| fname_lower == *h) {
                     stats.has_cache_or_log_signals = true;
                 }
                 if depth < max_depth {
-                    stack.push((entry.path(), depth + 1));
+                    stack.push((child_path, depth + 1));
                 }
             } else {
                 visited_files += 1;

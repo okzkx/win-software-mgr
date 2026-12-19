@@ -689,3 +689,84 @@ fn helper_utilities_work_correctly() {
     assert!(looks_like_installer_filename("7z2408-x64.msi"));
     assert!(!looks_like_installer_filename("Everything.exe"));
 }
+
+#[test]
+fn steam_vdf_and_acf_parser_and_nested_install_dirs_work() {
+    use std::collections::HashSet;
+    use win_software_mgr::format::normalize_path_ref;
+    use win_software_mgr::scanner::filesystem::scan_additional_install_dirs;
+    use win_software_mgr::scanner::is_safe_app_install_dir;
+    use win_software_mgr::scanner::steam::{parse_appmanifest_acf, parse_library_folders_vdf};
+
+    let vdf = r#"
+"libraryfolders"
+{
+    "0"
+    {
+        "path"      "C:\\Program Files (x86)\\Steam"
+    }
+    "1"
+    {
+        "path"      "D:\\Steam"
+    }
+}
+"#;
+    let libs = parse_library_folders_vdf(vdf);
+    assert_eq!(libs.len(), 2);
+    assert_eq!(libs[1], PathBuf::from(r"D:\Steam"));
+
+    let acf = r#"
+"AppState"
+{
+    "appid"         "457140"
+    "name"          "Oxygen Not Included"
+    "installdir"    "OxygenNotIncluded"
+    "SizeOnDisk"    "4298628651"
+}
+"#;
+    let manifest = parse_appmanifest_acf(acf, &PathBuf::from(r"D:\Steam\steamapps"))
+        .expect("应解析出 Steam 游戏清单");
+    assert_eq!(manifest.appid, "457140");
+    assert_eq!(
+        manifest.install_dir,
+        PathBuf::from(r"D:\Steam\steamapps\common\OxygenNotIncluded")
+    );
+    assert_eq!(manifest.size_on_disk, Some(4_298_628_651));
+
+    // 验证不会把 Steam 图标缓存目录误当成游戏安装路径
+    assert!(!is_safe_app_install_dir(
+        r"c:\program files (x86)\steam\steam\games"
+    ));
+    assert!(is_safe_app_install_dir(
+        r"d:\steam\steamapps\common\oxygennotincluded"
+    ));
+
+    // 验证嵌套游戏目录（如 WeGame 内嵌 DeltaForce）互不重复计费
+    let tmp = TempDir::new().unwrap();
+    let launcher_dir = tmp.path().join("WeGame");
+    let game_dir = launcher_dir.join("WeGameApps").join("DeltaForce");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::write(launcher_dir.join("wegame.exe"), vec![0u8; 1024]).unwrap();
+    std::fs::write(game_dir.join("delta.pak"), vec![0u8; 8192]).unwrap();
+
+    let excluded: HashSet<String> = [
+        normalize_path_ref(&launcher_dir),
+        normalize_path_ref(&game_dir),
+    ]
+    .into_iter()
+    .collect();
+    let units = scan_additional_install_dirs(
+        &[
+            (launcher_dir.clone(), "应用安装目录".to_string()),
+            (game_dir.clone(), "WeGame 游戏库".to_string()),
+        ],
+        &HashSet::new(),
+        &excluded,
+        &ScanScopeConfig::default(),
+    );
+    assert_eq!(units.len(), 2);
+    let launcher_unit = units.iter().find(|u| u.name == "WeGame").unwrap();
+    let game_unit = units.iter().find(|u| u.name == "DeltaForce").unwrap();
+    assert_eq!(launcher_unit.size_bytes, 1024);
+    assert_eq!(game_unit.size_bytes, 8192);
+}

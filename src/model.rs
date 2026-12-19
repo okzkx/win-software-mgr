@@ -409,6 +409,7 @@ pub enum ScanRootKind {
     StartMenu,
     UserDotDir,
     PackageManagerRoot,
+    AppInstallLocation,
     CustomDirectory,
 }
 
@@ -426,6 +427,7 @@ impl ScanRootKind {
             Self::StartMenu => "开始菜单",
             Self::UserDotDir => "用户配置点目录",
             Self::PackageManagerRoot => "包管理器目录",
+            Self::AppInstallLocation => "应用安装目录",
             Self::CustomDirectory => "自定义扫描目录",
         }
     }
@@ -440,7 +442,10 @@ impl ScanRootKind {
     pub fn is_install_root(self) -> bool {
         matches!(
             self,
-            Self::ProgramFiles | Self::UserPrograms | Self::PackageManagerRoot
+            Self::ProgramFiles
+                | Self::UserPrograms
+                | Self::PackageManagerRoot
+                | Self::AppInstallLocation
         )
     }
 }
