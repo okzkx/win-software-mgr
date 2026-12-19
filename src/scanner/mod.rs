@@ -2,6 +2,7 @@
 
 pub mod anchors;
 pub mod appx;
+pub mod file_associations;
 pub mod filesystem;
 pub mod game_launchers;
 pub mod msi;
@@ -25,6 +26,7 @@ use crate::model::{
 };
 use crate::scanner::anchors::{AuthorityAnchor, AuthorityAnchorSet, AuthorityAnchorSource};
 use crate::scanner::appx::{AppxPackageRecord, discover_appx_packages};
+use crate::scanner::file_associations::discover_file_associations;
 use crate::scanner::game_launchers::{GameLauncherEntry, discover_game_launcher_entries};
 use crate::scanner::msi::{apply_msi_anchors, discover_msi_anchors};
 use crate::scanner::filesystem::{
@@ -55,6 +57,7 @@ pub fn run_full_scan(config: &ScanScopeConfig, rules: &UserRules) -> ScanReport 
     let services_startup = discover_services_and_startup();
     let mut anchors = AuthorityAnchorSet::default();
     apply_msi_anchors(&msi_result, &mut anchors);
+    anchors.file_associations = discover_file_associations();
 
     let mut apps = build_canonical_apps(
         DiscoveryInputs {
