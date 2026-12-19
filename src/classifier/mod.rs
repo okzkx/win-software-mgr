@@ -1,6 +1,8 @@
 //! 分类与归属总入口：先按功能给所有应用分类，再将全部文件单元归属到应用或非应用类别，并汇总统计。
 
 pub mod attribution;
+pub mod boundary;
+pub mod fingerprint;
 pub mod function_classifier;
 pub mod non_app;
 
