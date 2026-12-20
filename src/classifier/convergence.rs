@@ -12,7 +12,7 @@ use crate::classifier::boundary::{
 };
 use crate::classifier::fingerprint::StructureFingerprint;
 use crate::classifier::function_classifier::classify_app_function;
-use crate::classifier::non_app::VIRTUAL_DISK_EXTENSIONS;
+use crate::classifier::non_app::{VIRTUAL_DISK_EXTENSIONS, is_split_archive_filename};
 use crate::format::{contains_ascii_word_boundary, normalize_path_key, slugify_id};
 use crate::fs_tree::{FsTree, NO_NODE, NodeId, VolumeAccountingSummary, compute_volume_accounting};
 use crate::model::{
@@ -1211,6 +1211,15 @@ fn classify_unclaimed_file_node(
         };
     }
 
+    if is_split_archive_filename(name) {
+        return AttributionDecision::NonApp {
+            category: NonAppCategory::Archives,
+            confidence: 92,
+            reason: "分卷压缩归档文件（建议成套核对）".to_string(),
+            associated_app,
+        };
+    }
+
     let by_ext = match ext.as_str() {
         "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "md" | "txt" | "epub"
         | "csv" | "rtf" => Some((NonAppCategory::PersonalDocuments, "个人文档与资料文件")),
@@ -1223,8 +1232,9 @@ fn classify_unclaimed_file_node(
         }
         "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "cs" | "cpp" | "c" | "h" | "go" | "java"
         | "html" | "css" => Some((NonAppCategory::SourceAndGitRepos, "源代码与开发工程文件")),
-        "tmp" | "temp" | "log" | "dmp" | "bak" | "crdownload" | "part" | "cache" => {
-            Some((NonAppCategory::TempAndCache, "临时、日志或缓存文件"))
+        "tmp" | "temp" | "log" | "dmp" | "mdmp" | "hprof" | "snap" | "bak" | "crdownload"
+        | "part" | "cache" => {
+            Some((NonAppCategory::TempAndCache, "临时、日志、崩溃转储或缓存文件"))
         }
         "sav" | "save" | "pak" | "vpk" | "unitypackage" | "uasset" => {
             Some((NonAppCategory::GameDataAndSaves, "独立游戏存档或资源包"))
