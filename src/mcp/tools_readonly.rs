@@ -10,10 +10,12 @@ use serde_json::{Value, json};
 
 use crate::actions::cleanup_risk::{CleanupRiskLevel, assess_cleanup_risk};
 use crate::actions::safety::{PathSafetyGuard, is_descendant_of};
-use crate::classifier::bloat::scan_recycle_system_and_health_tips;
+use crate::classifier::bloat::{
+    BloatDiagnosticOptions, run_bloat_diagnostics, scan_recycle_system_and_health_tips,
+};
 use crate::classifier::boundary::DirectoryBoundaryKind;
 use crate::classifier::convergence::{
-    AttributionDecision, VolumeAttributionGraph, search_all_volumes,
+    AttributionDecision, VolumeAttributionGraph, VolumeSearchOptions, search_all_volumes_filtered,
 };
 use crate::format::{format_bytes, format_signed_bytes, format_timestamp, normalize_path_key};
 use crate::fs_tree::{
@@ -238,13 +240,17 @@ pub fn readonly_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "winatlas_search_files".to_string(),
-            description: "跨全部已索引盘符按文件名、后缀、路径片段或归属关键词即时检索单个文件或目录，按相关度与体积降序返回命中列表（未全盘索引时自动降级检索常规扫描单元）。".to_string(),
+            description: "跨全部已索引盘符按文件名、后缀、路径片段或归属关键词即时检索单文件或目录，按相关度与体积降序返回全局 Top N（先过滤后截断，绝不漏大户）；不填 query 时可直接按盘符列出最大单文件或最大目录排行榜。".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "必填：文件名、扩展名、路径片段或应用名关键词（支持空格多词 AND）。"
+                        "description": "可选：文件名、扩展名、路径片段或应用名关键词（支持空格多词 AND）；留空时直接返回体积最大的 Top N 文件/目录排行榜。"
+                    },
+                    "drive": {
+                        "type": "string",
+                        "description": "可选：限定检索盘符（如 \"C:\" 或 \"D:\\\\\"）。"
                     },
                     "only_files": {
                         "type": "boolean",
@@ -257,7 +263,11 @@ pub fn readonly_tool_definitions() -> Vec<ToolDefinition> {
                     "min_size_mb": {
                         "type": "number",
                         "minimum": 0,
-                        "description": "可选：最小体积过滤（MB）。"
+                        "description": "可选：最小体积过滤（MB），在截断前执行。"
+                    },
+                    "include_recycle_bin": {
+                        "type": "boolean",
+                        "description": "可选：是否包含系统回收站（$Recycle.Bin）内的已删文件，默认 false。"
                     },
                     "limit": {
                         "type": "integer",
@@ -266,7 +276,51 @@ pub fn readonly_tool_definitions() -> Vec<ToolDefinition> {
                         "description": "最多返回条数，默认 30，最大 100。"
                     }
                 },
-                "required": ["query"],
+                "additionalProperties": false
+            }),
+            annotations: Some(ToolAnnotations::read_only()),
+        },
+        ToolDefinition {
+            name: "winatlas_find_dev_and_duplicate_bloat".to_string(),
+            description: "一键只读专项侦察最肥且最安全的瘦身大户：可重建开发构建缓存（Unity Library、Rust target、node_modules、Unreal 缓存、包管理器缓存、.hprof/.snap 崩溃转储、Temp 重复安装器残骸，标注活跃/沉睡项目）、跨盘重复大文件（自动跳过硬链接与回收站）、分卷与已解压压缩包对照、各盘回收站与系统保留空间账本及大体积应用软件内清理健康提示。".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "drive": {
+                        "type": "string",
+                        "description": "可选：仅分析指定盘符（如 \"D:\\\\\"）；留空则覆盖全部已索引盘符。"
+                    },
+                    "dev_cache_min_mb": {
+                        "type": "number",
+                        "minimum": 1,
+                        "description": "可选：开发构建缓存与崩溃转储最小体积阈值（MB），默认 50。"
+                    },
+                    "dormant_days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：判定沉睡项目的未修改天数阈值，默认 30。"
+                    },
+                    "duplicate_min_mb": {
+                        "type": "number",
+                        "minimum": 1,
+                        "description": "可选：跨盘重复大文件最小体积阈值（MB），默认 50。"
+                    },
+                    "archive_min_mb": {
+                        "type": "number",
+                        "minimum": 1,
+                        "description": "可选：分卷与已解压压缩包最小体积阈值（MB），默认 50。"
+                    },
+                    "include_duplicates": {
+                        "type": "boolean",
+                        "description": "可选：是否执行重复大文件两级只读哈希比对，默认 true。"
+                    },
+                    "limit_per_section": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "可选：每个专项区块最多返回条数，默认 20，最大 100。"
+                    }
+                },
                 "additionalProperties": false
             }),
             annotations: Some(ToolAnnotations::read_only()),
@@ -322,6 +376,9 @@ pub fn dispatch_readonly_tool(
         "winatlas_find_cleanup_candidates" => Some(handle_find_cleanup_candidates(session, args)),
         "winatlas_browse_disk_tree" => Some(handle_browse_disk_tree(session, args)),
         "winatlas_search_files" => Some(handle_search_files(session, args)),
+        "winatlas_find_dev_and_duplicate_bloat" => {
+            Some(handle_find_dev_and_duplicate_bloat(session, args))
+        }
         "winatlas_explain_path" => Some(handle_explain_path(session, args)),
         "winatlas_git_history_and_diff" => Some(handle_git_history_and_diff(session, args)),
         _ => None,
@@ -1893,19 +1950,20 @@ fn handle_search_files(session: &mut McpSession, args: &Value) -> ToolCallResult
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    if query.is_empty() {
-        return ToolCallResult::business_error(
-            "query 不能为空。",
-            json!({ "code": "EMPTY_QUERY" }),
-        );
-    }
-
+    let drive_filter = args
+        .get("drive")
+        .and_then(Value::as_str)
+        .and_then(normalize_drive_prefix_filter);
     let only_files = args
         .get("only_files")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let only_dirs = args
         .get("only_dirs")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let include_recycle_bin = args
+        .get("include_recycle_bin")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let min_size_bytes = args
@@ -1924,18 +1982,16 @@ fn handle_search_files(session: &mut McpSession, args: &Value) -> ToolCallResult
     let mut source_layer = "volume_tree";
 
     if !report.volume_graphs.is_empty() {
-        // 多取候选后再做 only_files/only_dirs/min_size_bytes 过滤
-        let raw_hits = search_all_volumes(&report.volume_graphs, query, limit.saturating_mul(4).max(120));
-        for hit in raw_hits {
-            if only_files && hit.is_dir {
-                continue;
-            }
-            if only_dirs && !hit.is_dir {
-                continue;
-            }
-            if hit.size_bytes < min_size_bytes {
-                continue;
-            }
+        let search_opts = VolumeSearchOptions {
+            only_files,
+            only_dirs,
+            min_size_bytes,
+            drive_prefix: drive_filter.clone(),
+            include_recycle_bin,
+        };
+        // 过滤条件已下沉至有界小顶堆之前，全树无漏检
+        let hits = search_all_volumes_filtered(&report.volume_graphs, query, &search_opts, limit);
+        for hit in hits {
             items.push(json!({
                 "name": hit.name,
                 "path": hit.full_path,
@@ -1946,9 +2002,6 @@ fn handle_search_files(session: &mut McpSession, args: &Value) -> ToolCallResult
                 "owner_label": hit.owner_label,
                 "confidence": hit.confidence
             }));
-            if items.len() >= limit {
-                break;
-            }
         }
     } else {
         // 降级搜索常规扫描单元
@@ -1967,6 +2020,14 @@ fn handle_search_files(session: &mut McpSession, args: &Value) -> ToolCallResult
                 if u.size_bytes < min_size_bytes {
                     return false;
                 }
+                if let Some(ref drv) = drive_filter
+                    && !normalize_path_key(&u.path).starts_with(drv)
+                {
+                    return false;
+                }
+                if q_low.is_empty() {
+                    return true;
+                }
                 u.name.to_ascii_lowercase().contains(&q_low)
                     || u.path.to_ascii_lowercase().contains(&q_low)
             })
@@ -1977,24 +2038,172 @@ fn handle_search_files(session: &mut McpSession, args: &Value) -> ToolCallResult
         }
     }
 
-    let summary = format!(
-        "关键词「{}」共检索到 {} 条结果（数据源：{}）。",
-        query,
-        items.len(),
-        if source_layer == "volume_tree" {
-            "全盘目录树索引"
-        } else {
-            "常规扫描单元（尚未全盘索引）"
-        }
-    );
+    let summary = if query.is_empty() {
+        format!(
+            "Top 大体积{}排行（{}）共返回 {} 条结果（数据源：{}）。",
+            if only_files {
+                "文件"
+            } else if only_dirs {
+                "目录"
+            } else {
+                "文件/目录"
+            },
+            drive_filter.as_deref().unwrap_or("全部已索引盘符"),
+            items.len(),
+            if source_layer == "volume_tree" {
+                "全盘目录树索引"
+            } else {
+                "常规扫描单元"
+            }
+        )
+    } else {
+        format!(
+            "关键词「{}」先过滤后检索共命中 {} 条结果（数据源：{}）。",
+            query,
+            items.len(),
+            if source_layer == "volume_tree" {
+                "全盘目录树索引"
+            } else {
+                "常规扫描单元（尚未全盘索引）"
+            }
+        )
+    };
 
     ToolCallResult::success(
         summary,
         json!({
             "query": query,
+            "drive": drive_filter,
             "source_layer": source_layer,
             "count": items.len(),
             "items": items
+        }),
+    )
+}
+
+fn handle_find_dev_and_duplicate_bloat(session: &mut McpSession, args: &Value) -> ToolCallResult {
+    if let Err(err_res) = ensure_report_or_guide(session, false) {
+        return err_res;
+    }
+
+    let report = session.report().expect("verified above");
+    if report.volume_graphs.is_empty() {
+        return ToolCallResult::business_error(
+            "开发构建缓存、跨盘重复大文件与回收站专项侦察需要全盘目录树索引。请先调用 winatlas_scan 并传入 drives（如 [\"C:\\\\\", \"D:\\\\\"]）。",
+            json!({
+                "code": "VOLUME_TREE_NOT_INDEXED",
+                "suggested_tool": "winatlas_scan"
+            }),
+        );
+    }
+
+    let drive_filter = args
+        .get("drive")
+        .and_then(Value::as_str)
+        .and_then(normalize_drive_prefix_filter);
+    let dev_cache_min_bytes = args
+        .get("dev_cache_min_mb")
+        .and_then(Value::as_f64)
+        .map(|mb| (mb.max(1.0) * 1024.0 * 1024.0) as u64)
+        .unwrap_or(50 * 1024 * 1024);
+    let dormant_days = args
+        .get("dormant_days")
+        .and_then(Value::as_i64)
+        .map(|d| d.max(1))
+        .unwrap_or(30);
+    let duplicate_min_bytes = args
+        .get("duplicate_min_mb")
+        .and_then(Value::as_f64)
+        .map(|mb| (mb.max(1.0) * 1024.0 * 1024.0) as u64)
+        .unwrap_or(50 * 1024 * 1024);
+    let archive_min_bytes = args
+        .get("archive_min_mb")
+        .and_then(Value::as_f64)
+        .map(|mb| (mb.max(1.0) * 1024.0 * 1024.0) as u64)
+        .unwrap_or(50 * 1024 * 1024);
+    let include_duplicates = args
+        .get("include_duplicates")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let limit_per_section = args
+        .get("limit_per_section")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, MAX_PAGE_LIMIT))
+        .unwrap_or(20);
+
+    let target_graphs: Vec<VolumeAttributionGraph> = if let Some(ref drv) = drive_filter {
+        report
+            .volume_graphs
+            .iter()
+            .filter(|g| normalize_path_key(&g.tree.root_path).starts_with(drv))
+            .cloned()
+            .collect()
+    } else {
+        report.volume_graphs.clone()
+    };
+
+    if target_graphs.is_empty() {
+        return ToolCallResult::business_error(
+            format!("未找到匹配盘符 {:?} 的已索引目录树。", drive_filter),
+            json!({ "code": "DRIVE_NOT_INDEXED" }),
+        );
+    }
+
+    let diag = run_bloat_diagnostics(
+        &target_graphs,
+        BloatDiagnosticOptions {
+            dev_cache_min_bytes,
+            dormant_days,
+            duplicate_min_bytes,
+            archive_min_bytes,
+            health_tip_min_bytes: 500 * 1024 * 1024,
+            limit_per_section,
+            include_duplicate_hash: include_duplicates,
+            now_unix: Utc::now().timestamp(),
+        },
+    );
+
+    let summary = format!(
+        "专项只读侦察完成：开发构建与转储 {} 项（合计 {}，其中沉睡项目 {}）；重复大文件 {} 组（可去重释放 {}）；已解压待核对压缩包 {} 组（合计 {}）；系统回收站合计 {}（{} 个文件）；系统保留核心文件 {}；应用内安全清理健康提示 {} 条。",
+        diag.dev_caches.len(),
+        format_bytes(diag.dev_cache_total_bytes),
+        format_bytes(diag.dormant_dev_cache_bytes),
+        diag.duplicate_groups.len(),
+        format_bytes(diag.duplicate_reclaimable_bytes),
+        diag.extracted_archive_candidates.len(),
+        format_bytes(diag.extracted_archive_total_bytes),
+        format_bytes(diag.recycle_bin_total_bytes),
+        diag.recycle_bin_total_files,
+        format_bytes(diag.system_reserved_total_bytes),
+        diag.app_health_tips.len()
+    );
+
+    ToolCallResult::success(
+        summary,
+        json!({
+            "drive_filter": drive_filter,
+            "summary_totals": {
+                "dev_cache_total_bytes": diag.dev_cache_total_bytes,
+                "dev_cache_total_human": format_bytes(diag.dev_cache_total_bytes),
+                "dormant_dev_cache_bytes": diag.dormant_dev_cache_bytes,
+                "dormant_dev_cache_human": format_bytes(diag.dormant_dev_cache_bytes),
+                "duplicate_reclaimable_bytes": diag.duplicate_reclaimable_bytes,
+                "duplicate_reclaimable_human": format_bytes(diag.duplicate_reclaimable_bytes),
+                "extracted_archive_total_bytes": diag.extracted_archive_total_bytes,
+                "extracted_archive_total_human": format_bytes(diag.extracted_archive_total_bytes),
+                "recycle_bin_total_bytes": diag.recycle_bin_total_bytes,
+                "recycle_bin_total_human": format_bytes(diag.recycle_bin_total_bytes),
+                "recycle_bin_total_files": diag.recycle_bin_total_files,
+                "system_reserved_total_bytes": diag.system_reserved_total_bytes,
+                "system_reserved_total_human": format_bytes(diag.system_reserved_total_bytes)
+            },
+            "dev_caches": diag.dev_caches,
+            "duplicate_groups": diag.duplicate_groups,
+            "split_archive_groups": diag.split_archive_groups,
+            "extracted_archive_candidates": diag.extracted_archive_candidates,
+            "recycle_bins": diag.recycle_bins,
+            "system_reserved_files": diag.system_reserved_files,
+            "app_health_tips": diag.app_health_tips
         }),
     )
 }

@@ -1,7 +1,8 @@
 //! 双向交汇归属引擎：把步骤 2 的全盘紧凑目录树、步骤 3 的自上而下权威锚点库
 //! 与 4.1 的自下而上数字签名/结构指纹/目录边界在中间层正式交汇，产出全盘守恒的归属图。
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -234,14 +235,36 @@ impl VolumeAttributionGraph {
         if raw.is_empty() || limit == 0 {
             return Vec::new();
         }
+        let opts = VolumeSearchOptions {
+            include_recycle_bin: raw.contains("recycle") || raw.contains("回收站"),
+            ..VolumeSearchOptions::default()
+        };
+        self.search_nodes_filtered(query, &opts, limit)
+    }
+
+    /// 先按 `only_files`/`only_dirs`/`min_size_bytes`/回收站排除进行全树过滤，再用有界小顶堆保留全局 Top `limit` 项（绝不先截断后过滤漏掉大户）；
+    /// 当 `query` 为空时直接按体积降序返回全卷 Top `limit` 最大文件或目录。
+    pub fn search_nodes_filtered(
+        &self,
+        query: &str,
+        opts: &VolumeSearchOptions,
+        limit: usize,
+    ) -> Vec<NodeId> {
+        if limit == 0 || self.tree.len() <= 1 {
+            return Vec::new();
+        }
+        if opts.only_files && opts.only_dirs {
+            return Vec::new();
+        }
+
+        let raw = query.trim().to_ascii_lowercase();
         let tokens: Vec<String> = raw
             .split_whitespace()
             .filter(|s| !s.is_empty())
             .map(|s| s.replace('/', "\\"))
             .collect();
-        if tokens.is_empty() {
-            return Vec::new();
-        }
+        let include_recycle =
+            opts.include_recycle_bin || raw.contains("recycle") || raw.contains("回收站");
         let any_path_token = tokens.iter().any(|t| t.contains('\\'));
         let single_token = if tokens.len() == 1 {
             Some(tokens[0].as_str())
@@ -249,11 +272,27 @@ impl VolumeAttributionGraph {
             None
         };
 
-        let include_recycle = raw.contains("recycle") || raw.contains("回收站");
-        let max_candidates = limit.saturating_mul(16).max(512);
-        let mut hits: Vec<(u8, u64, NodeId)> = Vec::new();
+        // 有界小顶堆：堆顶是当前保留集中优先级最低的一条（(exact_rank, size, Reverse(id))），
+        // 扫描全树 O(N log limit) 即可保证全局最大项绝不被提前截断漏掉
+        let mut heap: BinaryHeap<Reverse<(u8, u64, Reverse<NodeId>)>> =
+            BinaryHeap::with_capacity(limit.saturating_add(1));
+
         for idx in 1..self.tree.len() {
             let id = idx as NodeId;
+            let Some(node) = self.tree.node(id) else {
+                continue;
+            };
+            // 先执行低开销前置过滤（类型/体积/回收站）
+            if opts.only_files && node.is_dir() {
+                continue;
+            }
+            if opts.only_dirs && !node.is_dir() {
+                continue;
+            }
+            let sz = node.subtree_size;
+            if sz < opts.min_size_bytes {
+                continue;
+            }
             if !include_recycle
                 && self
                     .decision_of(id)
@@ -261,66 +300,75 @@ impl VolumeAttributionGraph {
             {
                 continue;
             }
-            let name_low = self.tree.node_name(id).to_ascii_lowercase();
 
-            // 快速路径：单关键词且不含路径分隔符时，优先仅检查文件名，避免百万次字符串路径拼接
-            let (matched, exact_rank) = if let Some(tok) = single_token
-                && !any_path_token
-            {
-                if name_low == tok {
-                    (true, 3u8)
-                } else if name_low.contains(tok) {
-                    (true, 2u8)
-                } else {
-                    let owner_hit = self
-                        .decision_of(id)
-                        .is_some_and(|dec| decision_matches_token(dec, tok));
-                    (owner_hit, 1u8)
+            // 无关键词模式：直接按体积排行（跳过硬链接已去重 0 字节副本）
+            let (matched, exact_rank) = if tokens.is_empty() {
+                if !node.is_dir() && node.is_hardlink_deduped() {
+                    continue;
                 }
+                (true, 1u8)
             } else {
-                // 多词或路径查询：先用文件名 + 归属标签过滤，仅在需要时回溯完整路径
-                let mut all_ok = true;
-                let mut full_low: Option<String> = None;
-                let dec = self.decision_of(id);
-                for tok in &tokens {
-                    let hit_fast = !tok.contains('\\')
-                        && (name_low.contains(tok.as_str())
-                            || dec.is_some_and(|d| decision_matches_token(d, tok.as_str())));
-                    if hit_fast {
-                        continue;
+                let name_low = self.tree.node_name(id).to_ascii_lowercase();
+                if let Some(tok) = single_token
+                    && !any_path_token
+                {
+                    if name_low == tok {
+                        (true, 3u8)
+                    } else if name_low.contains(tok) {
+                        (true, 2u8)
+                    } else {
+                        let owner_hit = self
+                            .decision_of(id)
+                            .is_some_and(|dec| decision_matches_token(dec, tok));
+                        (owner_hit, 1u8)
                     }
-                    let path_ref = full_low.get_or_insert_with(|| {
-                        self.tree.full_path(id).to_ascii_lowercase()
-                    });
-                    if !path_ref.contains(tok.as_str()) {
-                        all_ok = false;
-                        break;
-                    }
-                }
-                let rank = if all_ok && name_low == raw {
-                    3u8
-                } else if all_ok && tokens.iter().all(|t| name_low.contains(t.as_str())) {
-                    2u8
                 } else {
-                    1u8
-                };
-                (all_ok, rank)
+                    let mut all_ok = true;
+                    let mut full_low: Option<String> = None;
+                    let dec = self.decision_of(id);
+                    for tok in &tokens {
+                        let hit_fast = !tok.contains('\\')
+                            && (name_low.contains(tok.as_str())
+                                || dec.is_some_and(|d| decision_matches_token(d, tok.as_str())));
+                        if hit_fast {
+                            continue;
+                        }
+                        let path_ref = full_low.get_or_insert_with(|| {
+                            self.tree.full_path(id).to_ascii_lowercase()
+                        });
+                        if !path_ref.contains(tok.as_str()) {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                    let rank = if all_ok && name_low == raw {
+                        3u8
+                    } else if all_ok && tokens.iter().all(|t| name_low.contains(t.as_str())) {
+                        2u8
+                    } else {
+                        1u8
+                    };
+                    (all_ok, rank)
+                }
             };
 
             if matched {
-                let sz = self.tree.node(id).map(|n| n.subtree_size).unwrap_or(0);
-                hits.push((exact_rank, sz, id));
-                if hits.len() >= max_candidates {
-                    break;
+                let key = (exact_rank, sz, Reverse(id));
+                if heap.len() < limit {
+                    heap.push(Reverse(key));
+                } else if let Some(min_top) = heap.peek()
+                    && key > min_top.0
+                {
+                    heap.pop();
+                    heap.push(Reverse(key));
                 }
             }
         }
-        hits.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| b.1.cmp(&a.1))
-                .then_with(|| a.2.cmp(&b.2))
-        });
-        hits.into_iter().take(limit).map(|(_, _, id)| id).collect()
+
+        let mut hits: Vec<(u8, u64, Reverse<NodeId>)> =
+            heap.into_iter().map(|Reverse(k)| k).collect();
+        hits.sort_by(|a, b| b.cmp(a));
+        hits.into_iter().map(|(_, _, Reverse(id))| id).collect()
     }
 }
 
@@ -349,6 +397,17 @@ fn decision_matches_token(dec: &AttributionDecision, token: &str) -> bool {
     }
 }
 
+/// 跨盘符百万级单文件检索过滤选项（下沉至截断前执行，支持无关键词 Top 大文件排行）
+#[derive(Debug, Clone, Default)]
+pub struct VolumeSearchOptions {
+    pub only_files: bool,
+    pub only_dirs: bool,
+    pub min_size_bytes: u64,
+    /// 可选盘符前缀过滤（规范化小写如 `d:\`）
+    pub drive_prefix: Option<String>,
+    pub include_recycle_bin: bool,
+}
+
 /// 跨盘符百万级单文件即时反查结果条目
 #[derive(Debug, Clone)]
 pub struct SingleFileSearchHit {
@@ -370,22 +429,43 @@ pub fn search_all_volumes(
     query: &str,
     limit: usize,
 ) -> Vec<SingleFileSearchHit> {
-    let q = query.trim();
-    if q.is_empty() || limit == 0 || graphs.is_empty() {
+    if query.trim().is_empty() {
         return Vec::new();
     }
+    search_all_volumes_filtered(graphs, query, &VolumeSearchOptions::default(), limit)
+}
+
+/// 支持前置过滤（文件/目录/最小体积/盘符/排除回收站）与空关键词 Top N 大文件排行的跨卷检索
+pub fn search_all_volumes_filtered(
+    graphs: &[VolumeAttributionGraph],
+    query: &str,
+    opts: &VolumeSearchOptions,
+    limit: usize,
+) -> Vec<SingleFileSearchHit> {
+    if limit == 0 || graphs.is_empty() {
+        return Vec::new();
+    }
+    let q = query.trim();
     let q_low = q.to_ascii_lowercase();
     let per_vol_limit = limit.max(40);
     let mut results: Vec<(u8, SingleFileSearchHit)> = Vec::new();
 
     for (volume_idx, vg) in graphs.iter().enumerate() {
-        for node_id in vg.search_nodes(q, per_vol_limit) {
+        if let Some(ref drv) = opts.drive_prefix {
+            let vol_norm = normalize_path_key(&vg.tree.root_path);
+            if !vol_norm.starts_with(drv) {
+                continue;
+            }
+        }
+        for node_id in vg.search_nodes_filtered(q, opts, per_vol_limit) {
             let Some(node) = vg.tree.node(node_id) else {
                 continue;
             };
             let name = vg.tree.node_name(node_id).to_string();
             let full_path = vg.tree.full_path(node_id);
-            let exact_rank = if name.to_ascii_lowercase() == q_low {
+            let exact_rank = if q_low.is_empty() {
+                1u8
+            } else if name.to_ascii_lowercase() == q_low {
                 2u8
             } else if name.to_ascii_lowercase().contains(&q_low) {
                 1u8

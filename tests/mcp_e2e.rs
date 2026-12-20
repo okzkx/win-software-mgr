@@ -142,8 +142,8 @@ fn real_mcp_subprocess_runs_full_governance_lifecycle_and_exits_cleanly() {
     let tools_list = client.request("tools/list", json!({}));
     assert_eq!(
         tools_list["tools"].as_array().unwrap().len(),
-        21,
-        "应完整注册全部 21 个 MCP 工具"
+        22,
+        "应完整注册全部 22 个 MCP 工具（含 7.3.2 专项侦察工具）"
     );
 
     // 2. 读取内置安全红线 Resource 与工作流 Prompt
