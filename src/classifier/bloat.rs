@@ -4,12 +4,16 @@
 //! 绝不自动删除、清空回收站、移动文件或调用外部构建清理命令。
 
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
 use chrono::Utc;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::classifier::convergence::{AttributionDecision, VolumeAttributionGraph};
-use crate::format::normalize_path_key;
+use crate::format::{normalize_path_key, slugify_id};
 use crate::fs_tree::{FsTree, NO_NODE, NodeId};
 
 /// 默认判定“长期沉睡项目”的未修改天数阈值
@@ -451,6 +455,613 @@ fn has_child_with_suffix(tree: &FsTree, parent: NodeId, suffix_low: &str) -> boo
         .any(|c| tree.node_name(c).to_ascii_lowercase().ends_with(suffix_low))
 }
 
+// ============================================================================
+// 7.2.2：跨盘重复大文件、分卷压缩包完整分组与“已解压压缩包”对照侦察
+// ============================================================================
+
+/// 默认跨盘重复大文件与已解压压缩包侦察体积门槛（50 MB）
+pub const DEFAULT_DUPLICATE_MIN_BYTES: u64 = 50 * 1024 * 1024;
+
+/// 跨盘重复大文件侦察参数
+#[derive(Debug, Clone, Copy)]
+pub struct DuplicateScanOptions {
+    pub min_size_bytes: u64,
+    pub limit: usize,
+    /// 最多参与读盘校验的同体积候选文件数，保证全盘侦察控制在秒级
+    pub max_hash_candidates: usize,
+}
+
+impl Default for DuplicateScanOptions {
+    fn default() -> Self {
+        Self {
+            min_size_bytes: DEFAULT_DUPLICATE_MIN_BYTES,
+            limit: 50,
+            max_hash_candidates: 2000,
+        }
+    }
+}
+
+/// 一组完全一致的重复大文件（自动跳过硬链接与回收站）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DuplicateFileGroup {
+    pub file_size: u64,
+    pub copy_count: usize,
+    pub reclaimable_bytes: u64,
+    pub content_hash: String,
+    pub spans_multiple_drives: bool,
+    pub paths: Vec<String>,
+}
+
+/// 分卷压缩包完整分组（如 `.7z.001/.7z.002`、`.part1.rar/.part2.rar`）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitArchiveGroup {
+    pub base_name: String,
+    pub directory: String,
+    pub part_count: usize,
+    pub total_bytes: u64,
+    pub parts: Vec<String>,
+    pub matched_extracted_dir: Option<String>,
+    pub matched_extracted_bytes: Option<u64>,
+}
+
+/// 旁边已存在同名/高相似解压目录的压缩包候选（只提示人工核对，绝不自动删除）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractedArchiveCandidate {
+    pub archive_path: String,
+    pub archive_name: String,
+    pub archive_size_bytes: u64,
+    pub is_split_archive: bool,
+    pub part_count: usize,
+    pub all_archive_paths: Vec<String>,
+    pub extracted_dir_path: String,
+    pub extracted_dir_bytes: u64,
+    pub extracted_file_count: u64,
+    pub review_hint: String,
+}
+
+/// 压缩包专项侦察结果（分卷分组 + 已解压压缩包对照）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveDiagnosticResult {
+    pub split_archive_groups: Vec<SplitArchiveGroup>,
+    pub extracted_archive_candidates: Vec<ExtractedArchiveCandidate>,
+}
+
+/// 利用全盘目录树进行两级快速重复大文件侦察（体积分桶 -> 首尾中局部指纹 -> 全量流式校验，自动跳过硬链接与回收站）
+pub fn scan_duplicate_large_files(
+    graphs: &[VolumeAttributionGraph],
+    opts: DuplicateScanOptions,
+) -> Vec<DuplicateFileGroup> {
+    if graphs.is_empty() || opts.limit == 0 {
+        return Vec::new();
+    }
+
+    // 阶段 1：零读盘按精确文件字节大小分桶
+    let mut size_buckets: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+    for graph in graphs {
+        let tree = &graph.tree;
+        for idx in 1..tree.len() {
+            let id = idx as NodeId;
+            let Some(node) = tree.node(id) else {
+                continue;
+            };
+            if node.is_dir() || node.own_size < opts.min_size_bytes || node.is_hardlink_deduped() {
+                continue;
+            }
+            if graph.decision_of(id).is_some_and(|d| {
+                d.is_recycle_bin() || matches!(d, AttributionDecision::AccessDenied { .. })
+            }) {
+                continue;
+            }
+            let full_path = tree.full_path(id);
+            let norm = normalize_path_key(&full_path);
+            if is_skipped_duplicate_system_path(&norm) {
+                continue;
+            }
+            size_buckets
+                .entry(node.own_size)
+                .or_default()
+                .push((full_path, tree.root_path.clone()));
+        }
+    }
+
+    // 仅保留至少 2 份同体积文件的桶，并按潜在可释放空间降序截断候选数
+    let mut candidate_buckets: Vec<(u64, Vec<(String, String)>)> = size_buckets
+        .into_iter()
+        .filter(|(_, list)| list.len() >= 2)
+        .collect();
+    candidate_buckets.sort_by(|a, b| {
+        let ra = a.0.saturating_mul((a.1.len() - 1) as u64);
+        let rb = b.0.saturating_mul((b.1.len() - 1) as u64);
+        rb.cmp(&ra).then_with(|| b.0.cmp(&a.0))
+    });
+
+    let mut flat_candidates: Vec<(u64, String, String)> = Vec::new();
+    for (sz, list) in candidate_buckets {
+        if flat_candidates.len() + list.len() > opts.max_hash_candidates && !flat_candidates.is_empty() {
+            break;
+        }
+        for (path, vol) in list {
+            flat_candidates.push((sz, path, vol));
+        }
+    }
+
+    if flat_candidates.is_empty() {
+        return Vec::new();
+    }
+
+    // 阶段 2：并发计算首/中/尾局部采样指纹（各 64 KB）
+    let partial_hits: Vec<(u64, (u64, u64), String, String)> = flat_candidates
+        .into_par_iter()
+        .filter_map(|(sz, path, vol)| {
+            let sig = compute_partial_file_signature(Path::new(&path), sz)?;
+            Some((sz, sig, path, vol))
+        })
+        .collect();
+
+    type PartialSigKey = (u64, u64, u64);
+    let mut partial_buckets: HashMap<PartialSigKey, Vec<(String, String)>> = HashMap::new();
+    for (sz, (h1, h2), path, vol) in partial_hits {
+        partial_buckets
+            .entry((sz, h1, h2))
+            .or_default()
+            .push((path, vol));
+    }
+
+    let full_check_items: Vec<(u64, String, String)> = partial_buckets
+        .into_iter()
+        .filter(|(_, list)| list.len() >= 2)
+        .flat_map(|((sz, _, _), list)| list.into_iter().map(move |(p, v)| (sz, p, v)))
+        .collect();
+
+    if full_check_items.is_empty() {
+        return Vec::new();
+    }
+
+    // 阶段 3：仅对局部指纹冲突项做全量流式校验与 NTFS 物理文件编号二次硬链接去重
+    struct VerifiedDupFile {
+        size: u64,
+        digest: String,
+        path: String,
+        volume: String,
+        phys_id: Option<(u32, u64)>,
+    }
+
+    let verified: Vec<VerifiedDupFile> = full_check_items
+        .into_par_iter()
+        .filter_map(|(size, path, volume)| {
+            let p = Path::new(&path);
+            let digest = compute_full_file_digest_hex(p)?;
+            let phys_id = read_physical_file_id(p);
+            Some(VerifiedDupFile {
+                size,
+                digest,
+                path,
+                volume,
+                phys_id,
+            })
+        })
+        .collect();
+
+    let mut full_buckets: HashMap<(u64, String), Vec<VerifiedDupFile>> = HashMap::new();
+    for item in verified {
+        full_buckets
+            .entry((item.size, item.digest.clone()))
+            .or_default()
+            .push(item);
+    }
+
+    let mut groups: Vec<DuplicateFileGroup> = Vec::new();
+    for ((file_size, content_hash), mut entries) in full_buckets {
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut seen_phys: HashSet<(u32, u64)> = HashSet::new();
+        let mut seen_paths: HashSet<String> = HashSet::new();
+        let mut distinct_paths: Vec<String> = Vec::new();
+        let mut drives: HashSet<String> = HashSet::new();
+
+        for item in entries {
+            if let Some(pid) = item.phys_id
+                && !seen_phys.insert(pid)
+            {
+                // 同一物理文件的硬链接副本，跳过不报重复
+                continue;
+            }
+            if seen_paths.insert(normalize_path_key(&item.path)) {
+                drives.insert(item.volume.to_ascii_uppercase());
+                distinct_paths.push(item.path);
+            }
+        }
+
+        if distinct_paths.len() >= 2 {
+            let copy_count = distinct_paths.len();
+            let reclaimable_bytes = file_size.saturating_mul((copy_count - 1) as u64);
+            groups.push(DuplicateFileGroup {
+                file_size,
+                copy_count,
+                reclaimable_bytes,
+                content_hash,
+                spans_multiple_drives: drives.len() >= 2,
+                paths: distinct_paths,
+            });
+        }
+    }
+
+    groups.sort_by(|a, b| {
+        b.reclaimable_bytes
+            .cmp(&a.reclaimable_bytes)
+            .then_with(|| b.file_size.cmp(&a.file_size))
+            .then_with(|| a.paths.first().cmp(&b.paths.first()))
+    });
+    groups.truncate(opts.limit);
+    groups
+}
+
+/// 纯内存只读侦察分卷压缩包完整分组与“同目录已存在同名/高相似解压目录”的压缩包候选
+pub fn scan_archives_and_extracted_pairs(
+    graphs: &[VolumeAttributionGraph],
+    min_archive_bytes: u64,
+    limit: usize,
+) -> ArchiveDiagnosticResult {
+    let mut split_groups: Vec<SplitArchiveGroup> = Vec::new();
+    let mut extracted_candidates: Vec<ExtractedArchiveCandidate> = Vec::new();
+
+    for graph in graphs {
+        let tree = &graph.tree;
+        for dir_idx in 0..tree.len() {
+            let dir_id = dir_idx as NodeId;
+            let Some(dir_node) = tree.node(dir_id) else {
+                continue;
+            };
+            if !dir_node.is_dir() {
+                continue;
+            }
+            if graph.decision_of(dir_id).is_some_and(|d| {
+                d.is_recycle_bin() || matches!(d, AttributionDecision::AccessDenied { .. })
+            }) {
+                continue;
+            }
+
+            let mut subdirs: Vec<(NodeId, String, String, u64, u64)> = Vec::new();
+            let mut standalone_archives: Vec<(NodeId, String, String, u64)> = Vec::new();
+            struct SplitGroupAcc {
+                display_stem: String,
+                parts: Vec<(String, String, u64)>,
+            }
+            let mut split_map: HashMap<String, SplitGroupAcc> = HashMap::new();
+            let mut has_r_volumes: HashSet<String> = HashSet::new();
+
+            for cid in tree.children(dir_id) {
+                let Some(cn) = tree.node(cid) else {
+                    continue;
+                };
+                let cname = tree.node_name(cid);
+                if cn.is_dir() {
+                    if cn.subtree_files > 0 && cn.subtree_size > 0 {
+                        subdirs.push((
+                            cid,
+                            cname.to_string(),
+                            normalize_archive_match_key(cname),
+                            cn.subtree_size,
+                            cn.subtree_files as u64,
+                        ));
+                    }
+                    continue;
+                }
+
+                if let Some((group_key, display_stem, is_r_series)) = parse_split_archive_part(cname) {
+                    if is_r_series {
+                        has_r_volumes.insert(group_key.clone());
+                    }
+                    split_map
+                        .entry(group_key)
+                        .or_insert_with(|| SplitGroupAcc {
+                            display_stem,
+                            parts: Vec::new(),
+                        })
+                        .parts
+                        .push((cname.to_string(), tree.full_path(cid), cn.own_size));
+                } else if let Some(stem) = parse_standalone_archive_stem(cname) {
+                    standalone_archives.push((cid, cname.to_string(), stem, cn.own_size));
+                }
+            }
+
+            // 把配合 `.r00`/`.r01` 的主 `.rar` 文件合并进同一个分卷组
+            if !has_r_volumes.is_empty() {
+                standalone_archives.retain(|&(cid, ref cname, ref stem, sz)| {
+                    let low = cname.to_ascii_lowercase();
+                    if low.ends_with(".rar") {
+                        let key = format!("{}.rar", stem.to_ascii_lowercase());
+                        if has_r_volumes.contains(&key)
+                            && let Some(entry) = split_map.get_mut(&key)
+                        {
+                            entry.parts.push((cname.clone(), tree.full_path(cid), sz));
+                            return false;
+                        }
+                    }
+                    true
+                });
+            }
+
+            let dir_path = tree.full_path(dir_id);
+            for (group_key, acc) in split_map {
+                let display_stem = acc.display_stem;
+                let mut parts = acc.parts;
+                parts.sort_by(|a, b| a.0.cmp(&b.0));
+                let total_bytes: u64 = parts.iter().map(|(_, _, s)| *s).sum();
+                if total_bytes < min_archive_bytes {
+                    continue;
+                }
+                let part_paths: Vec<String> = parts.iter().map(|(_, p, _)| p.clone()).collect();
+                let matched_dir = find_matching_extracted_dir(&display_stem, total_bytes, &subdirs, tree);
+
+                if let Some((ext_path, ext_bytes, ext_files)) = &matched_dir {
+                    extracted_candidates.push(ExtractedArchiveCandidate {
+                        archive_path: part_paths[0].clone(),
+                        archive_name: group_key.clone(),
+                        archive_size_bytes: total_bytes,
+                        is_split_archive: true,
+                        part_count: part_paths.len(),
+                        all_archive_paths: part_paths.clone(),
+                        extracted_dir_path: ext_path.clone(),
+                        extracted_dir_bytes: *ext_bytes,
+                        extracted_file_count: *ext_files,
+                        review_hint: format!(
+                            "同目录已存在同名/高相似解压目录（{} 个文件），请核对解压内容完整后再决定是否将整套 {} 个分卷移入回收站",
+                            ext_files,
+                            part_paths.len()
+                        ),
+                    });
+                }
+
+                split_groups.push(SplitArchiveGroup {
+                    base_name: group_key,
+                    directory: dir_path.clone(),
+                    part_count: part_paths.len(),
+                    total_bytes,
+                    parts: part_paths,
+                    matched_extracted_dir: matched_dir.as_ref().map(|(p, _, _)| p.clone()),
+                    matched_extracted_bytes: matched_dir.as_ref().map(|(_, b, _)| *b),
+                });
+            }
+
+            // 单文件压缩包检查是否已有同名/高相似解压目录
+            for (cid, cname, stem, sz) in standalone_archives {
+                if sz < min_archive_bytes {
+                    continue;
+                }
+                if let Some((ext_path, ext_bytes, ext_files)) =
+                    find_matching_extracted_dir(&stem, sz, &subdirs, tree)
+                {
+                    let full_path = tree.full_path(cid);
+                    extracted_candidates.push(ExtractedArchiveCandidate {
+                        archive_path: full_path.clone(),
+                        archive_name: cname,
+                        archive_size_bytes: sz,
+                        is_split_archive: false,
+                        part_count: 1,
+                        all_archive_paths: vec![full_path],
+                        extracted_dir_path: ext_path,
+                        extracted_dir_bytes: ext_bytes,
+                        extracted_file_count: ext_files,
+                        review_hint: format!(
+                            "同目录已存在同名/高相似解压目录（{} 个文件），请确认已解压完整后再考虑将原压缩包移入回收站",
+                            ext_files
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    split_groups.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes).then_with(|| a.base_name.cmp(&b.base_name)));
+    split_groups.truncate(limit);
+
+    extracted_candidates.sort_by(|a, b| {
+        b.archive_size_bytes
+            .cmp(&a.archive_size_bytes)
+            .then_with(|| a.archive_path.cmp(&b.archive_path))
+    });
+    extracted_candidates.truncate(limit);
+
+    ArchiveDiagnosticResult {
+        split_archive_groups: split_groups,
+        extracted_archive_candidates: extracted_candidates,
+    }
+}
+
+fn find_matching_extracted_dir(
+    archive_stem: &str,
+    archive_bytes: u64,
+    subdirs: &[(NodeId, String, String, u64, u64)],
+    tree: &FsTree,
+) -> Option<(String, u64, u64)> {
+    let arch_key = normalize_archive_match_key(archive_stem);
+    if arch_key.len() < 3 {
+        return None;
+    }
+    let min_extracted = (archive_bytes / 4).clamp(1, 1024 * 1024);
+    let mut best: Option<(u8, u64, NodeId, u64)> = None;
+    for &(dir_id, ref raw_name, ref dir_key, dir_bytes, dir_files) in subdirs {
+        if dir_bytes < min_extracted || dir_key.len() < 3 {
+            continue;
+        }
+        let score = if raw_name.eq_ignore_ascii_case(archive_stem) {
+            3u8
+        } else if dir_key == &arch_key {
+            2u8
+        } else if (arch_key.len() >= 6 && dir_key.len() >= 6)
+            && (arch_key.starts_with(dir_key.as_str()) || dir_key.starts_with(arch_key.as_str()))
+        {
+            1u8
+        } else {
+            0u8
+        };
+        if score > 0
+            && best
+                .as_ref()
+                .is_none_or(|b| (score, dir_bytes) > (b.0, b.1))
+        {
+            best = Some((score, dir_bytes, dir_id, dir_files));
+        }
+    }
+    best.map(|(_, bytes, id, files)| (tree.full_path(id), bytes, files))
+}
+
+fn normalize_archive_match_key(name: &str) -> String {
+    let slug = slugify_id(name);
+    slug.replace('-', "")
+}
+
+/// 解析分卷压缩包文件名，返回 `(组键, 展示主干名, 是否为 .rXX 系列)`
+fn parse_split_archive_part(name: &str) -> Option<(String, String, bool)> {
+    let low = name.to_ascii_lowercase();
+    let (stem, ext) = low.rsplit_once('.')?;
+
+    // 形如 foo.7z.001 / foo.zip.002 / foo.rar.001 / foo.tar.001
+    if ext.len() == 3 && ext.bytes().all(|b| b.is_ascii_digit()) {
+        for inner in [".7z", ".zip", ".rar", ".tar", ".gz"] {
+            if let Some(base_low) = stem.strip_suffix(inner)
+                && !base_low.is_empty()
+            {
+                let orig_base = name[..base_low.len()].to_string();
+                return Some((format!("{base_low}{inner}"), orig_base, false));
+            }
+        }
+    }
+
+    // 形如 foo.part1.rar / foo.part02.rar
+    if ext == "rar"
+        && let Some((base_low, part_num)) = stem.rsplit_once(".part")
+        && !base_low.is_empty()
+        && !part_num.is_empty()
+        && part_num.bytes().all(|b| b.is_ascii_digit())
+    {
+        let orig_base = name[..base_low.len()].to_string();
+        return Some((format!("{base_low}.rar"), orig_base, false));
+    }
+
+    // 形如 foo.r00 / foo.r01 / foo.z01
+    if ext.len() == 3
+        && (ext.starts_with('r') || ext.starts_with('z'))
+        && ext[1..].bytes().all(|b| b.is_ascii_digit())
+        && !stem.is_empty()
+    {
+        let orig_base = name[..stem.len()].to_string();
+        let group_ext = if ext.starts_with('r') { "rar" } else { "zip" };
+        return Some((format!("{stem}.{group_ext}"), orig_base, ext.starts_with('r')));
+    }
+
+    None
+}
+
+fn parse_standalone_archive_stem(name: &str) -> Option<String> {
+    let low = name.to_ascii_lowercase();
+    for compound in [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst"] {
+        if low.ends_with(compound) && name.len() > compound.len() {
+            return Some(name[..name.len() - compound.len()].to_string());
+        }
+    }
+    let (stem, ext) = name.rsplit_once('.')?;
+    let ext_low = ext.to_ascii_lowercase();
+    if matches!(
+        ext_low.as_str(),
+        "zip" | "7z" | "rar" | "tar" | "tgz" | "gz" | "xz" | "zst"
+    ) && !stem.is_empty()
+    {
+        Some(stem.to_string())
+    } else {
+        None
+    }
+}
+
+fn is_skipped_duplicate_system_path(norm: &str) -> bool {
+    let Some(rest) = norm.get(3..) else {
+        return false;
+    };
+    rest.starts_with(r"windows\winsxs\")
+        || rest.starts_with(r"windows\system32\")
+        || rest.starts_with(r"windows\syswow64\")
+        || rest.starts_with(r"$recycle.bin\")
+}
+
+const SAMPLE_CHUNK: usize = 64 * 1024;
+
+fn fnv1a_update(mut h1: u64, mut h2: u64, data: &[u8]) -> (u64, u64) {
+    for &b in data {
+        h1 ^= u64::from(b);
+        h1 = h1.wrapping_mul(0x0000_0100_0000_01B3);
+        h2 = h2.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (u64::from(b).wrapping_add(0x517C_C1B7_2722_0A95));
+        h2 = h2.rotate_left(13);
+    }
+    (h1, h2)
+}
+
+fn compute_partial_file_signature(path: &Path, file_size: u64) -> Option<(u64, u64)> {
+    let mut file = File::open(path).ok()?;
+    let mut h1 = 0xCBF2_9CE4_8422_2325u64 ^ file_size;
+    let mut h2 = 0x8422_2325_CBF2_9CE4u64 ^ file_size.rotate_left(17);
+    let mut buf = vec![0u8; SAMPLE_CHUNK];
+
+    // 1. 读头部 64 KB
+    let n = file.read(&mut buf).ok()?;
+    (h1, h2) = fnv1a_update(h1, h2, &buf[..n]);
+
+    // 2. 若文件较大，抽样中间与尾部各 64 KB
+    if file_size > (SAMPLE_CHUNK as u64) * 2 {
+        let mid_off = file_size / 2 - (SAMPLE_CHUNK as u64) / 2;
+        if file.seek(SeekFrom::Start(mid_off)).is_ok()
+            && let Ok(mn) = file.read(&mut buf)
+        {
+            (h1, h2) = fnv1a_update(h1, h2, &buf[..mn]);
+        }
+        let tail_off = file_size.saturating_sub(SAMPLE_CHUNK as u64);
+        if file.seek(SeekFrom::Start(tail_off)).is_ok()
+            && let Ok(tn) = file.read(&mut buf)
+        {
+            (h1, h2) = fnv1a_update(h1, h2, &buf[..tn]);
+        }
+    }
+    Some((h1, h2))
+}
+
+fn compute_full_file_digest_hex(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let mut h1 = 0xCBF2_9CE4_8422_2325u64;
+    let mut h2 = 0x243F_6A88_85A3_08D3u64;
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        (h1, h2) = fnv1a_update(h1, h2, &buf[..n]);
+    }
+    Some(format!("{h1:016x}{h2:016x}"))
+}
+
+#[cfg(target_os = "windows")]
+fn read_physical_file_id(path: &Path) -> Option<(u32, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let file = File::open(path).ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let ok = unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info).is_ok() };
+    if ok {
+        let idx = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        Some((info.dwVolumeSerialNumber, idx))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_physical_file_id(_path: &Path) -> Option<(u32, u64)> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,5 +1156,78 @@ mod tests {
             .expect("应检出 Temp 重复安装器残骸");
         assert_eq!(repeat_hit.file_count, 4);
         assert_eq!(repeat_hit.size_bytes, 60 * 1024 * 1024);
+    }
+
+    #[test]
+    fn detects_duplicates_skips_hardlinks_groups_split_archives_and_matches_extracted_dirs() {
+        use crate::fs_tree::{WalkOptions, walk_directory_to_tree};
+        use tempfile::TempDir;
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let dir_a = root.join("DownloadsA");
+        let dir_b = root.join("DownloadsB");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        // 1. 两个真正内容完全相同的重复文件 + 一个同体积但不同内容的文件 + 一个硬链接（绝不能误报）
+        let payload = vec![0x5Au8; 16_384];
+        let mut diff_payload = vec![0x5Au8; 16_384];
+        diff_payload[8_000] = 0xAA;
+
+        let f1 = dir_a.join("pack_copy1.bin");
+        let f2 = dir_b.join("pack_copy2.bin");
+        let f_diff = dir_b.join("same_size_different.bin");
+        let f_hardlink = dir_a.join("pack_hardlink.bin");
+        std::fs::write(&f1, &payload).unwrap();
+        std::fs::write(&f2, &payload).unwrap();
+        std::fs::write(&f_diff, &diff_payload).unwrap();
+        std::fs::hard_link(&f1, &f_hardlink).unwrap();
+
+        // 2. 分卷压缩包 .7z.001 + .7z.002 及旁边已解压的同名目录
+        std::fs::write(dir_a.join("GameAssets.7z.001"), vec![1u8; 8_192]).unwrap();
+        std::fs::write(dir_a.join("GameAssets.7z.002"), vec![2u8; 8_192]).unwrap();
+        let extracted_split = dir_a.join("GameAssets");
+        std::fs::create_dir_all(&extracted_split).unwrap();
+        std::fs::write(extracted_split.join("level.pak"), vec![3u8; 16_384]).unwrap();
+
+        // 3. 单文件压缩包 + 同名已解压目录
+        std::fs::write(dir_b.join("ModelPack.zip"), vec![4u8; 12_000]).unwrap();
+        let extracted_single = dir_b.join("ModelPack");
+        std::fs::create_dir_all(&extracted_single).unwrap();
+        std::fs::write(extracted_single.join("mesh.fbx"), vec![5u8; 12_000]).unwrap();
+
+        let tree = walk_directory_to_tree(root, &WalkOptions::default());
+        let mut apps = Vec::new();
+        let graph = converge_volume_tree(
+            tree,
+            &mut apps,
+            &AuthorityAnchorSet::default(),
+            &UserRules::default(),
+        );
+
+        let dups = scan_duplicate_large_files(
+            std::slice::from_ref(&graph),
+            DuplicateScanOptions {
+                min_size_bytes: 10_000,
+                limit: 10,
+                max_hash_candidates: 100,
+            },
+        );
+        assert_eq!(dups.len(), 1, "仅应检出 1 组真重复文件，实际：{dups:?}");
+        assert_eq!(dups[0].copy_count, 2, "硬链接绝不能被算作第 3 份重复副本");
+        assert_eq!(dups[0].reclaimable_bytes, 16_384);
+
+        let arch = scan_archives_and_extracted_pairs(std::slice::from_ref(&graph), 10_000, 10);
+        assert_eq!(arch.split_archive_groups.len(), 1);
+        assert_eq!(arch.split_archive_groups[0].part_count, 2);
+        assert_eq!(arch.split_archive_groups[0].total_bytes, 16_384);
+        assert!(arch.split_archive_groups[0].matched_extracted_dir.is_some());
+
+        assert_eq!(
+            arch.extracted_archive_candidates.len(),
+            2,
+            "应检出分卷与单文件共 2 组已解压压缩包对照项"
+        );
     }
 }
