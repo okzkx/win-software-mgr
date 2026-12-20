@@ -483,6 +483,216 @@ pub fn render_overview_pane(report: &ScanReport, cx: &mut Context<WinAtlasApp>) 
                 }),
         );
 
+    // 专项空间体检卡片行（当存在全盘目录树索引时，与 MCP 口径一致展示回收站、开发构建缓存、已解压压缩包与系统保留）
+    let bloat = &report.bloat_summary;
+    let bloat_section = if !report.volume_graphs.is_empty() {
+        let first_rb_path = bloat
+            .recycle_bins
+            .iter()
+            .filter(|r| r.total_bytes > 0)
+            .max_by_key(|r| r.total_bytes)
+            .and_then(|r| r.recycle_bin_path.clone());
+        let first_dev_path = bloat.dev_caches.first().map(|e| e.path.clone());
+        let first_arch_path = bloat
+            .extracted_archive_candidates
+            .first()
+            .map(|e| e.archive_path.clone())
+            .or_else(|| {
+                bloat
+                    .split_archive_groups
+                    .first()
+                    .and_then(|g| g.parts.first().cloned())
+            });
+
+        let mut panel = div()
+            .w_full()
+            .p(px(14.0))
+            .rounded(px(8.0))
+            .bg(rgb(theme::BG_PANEL))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child("全盘专项空间体检（与 MCP 同口径 · 严格只读）"),
+                            )
+                            .child(badge_pill(
+                                format!("已索引 {} 卷", report.volume_graphs.len()),
+                                theme::ACCENT_CERULEAN,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("点击任意条目可直接定位到全盘目录树查看归属证据"),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(diagnostic_mini_card(
+                        "ov-diag-rb",
+                        "系统回收站独立占用",
+                        format_bytes(bloat.recycle_bin_total_bytes),
+                        format!(
+                            "{} 个已删文件（独立隔离，不污染应用归属）",
+                            format_count(bloat.recycle_bin_total_files)
+                        ),
+                        theme::ACCENT_AMBER,
+                        first_rb_path,
+                        cx,
+                    ))
+                    .child(diagnostic_mini_card(
+                        "ov-diag-dev",
+                        "开发构建缓存与转储",
+                        format_bytes(bloat.dev_cache_total_bytes),
+                        format!(
+                            "{} 项 · 沉睡项目 {} 可重建",
+                            bloat.dev_caches.len(),
+                            format_bytes(bloat.dormant_dev_cache_bytes)
+                        ),
+                        theme::ACCENT_ROSE,
+                        first_dev_path,
+                        cx,
+                    ))
+                    .child(diagnostic_mini_card(
+                        "ov-diag-arch",
+                        "已解压待核对压缩包",
+                        format_bytes(bloat.extracted_archive_total_bytes),
+                        format!(
+                            "{} 组对照 · {} 组分卷归档",
+                            bloat.extracted_archive_candidates.len(),
+                            bloat.split_archive_groups.len()
+                        ),
+                        theme::ACCENT_CERULEAN,
+                        first_arch_path,
+                        cx,
+                    ))
+                    .child(diagnostic_mini_card(
+                        "ov-diag-sys",
+                        "系统保留核心文件",
+                        format_bytes(bloat.system_reserved_total_bytes),
+                        format!(
+                            "{} 项（pagefile / hiberfil 等系统占用）",
+                            bloat.system_reserved_files.len()
+                        ),
+                        0x475569,
+                        None,
+                        cx,
+                    )),
+            );
+
+        // 展示前 4 条高价值开发缓存或应用内清理健康提示快捷跳转行
+        let mut highlights: Vec<(String, String, u64, u32, String)> = Vec::new();
+        for dc in bloat.dev_caches.iter().take(2) {
+            highlights.push((
+                format!("{} · {}", dc.kind_label, dc.activity_label),
+                dc.path.clone(),
+                dc.size_bytes,
+                theme::ACCENT_ROSE,
+                dc.path.clone(),
+            ));
+        }
+        for tip in bloat.app_health_tips.iter().take(2) {
+            highlights.push((
+                format!("健康提示 · {}", tip.app_or_area),
+                tip.safe_action_guide.clone(),
+                tip.size_bytes,
+                theme::ACCENT_AMBER,
+                tip.path.clone(),
+            ));
+        }
+        if !highlights.is_empty() {
+            panel = panel.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .children(highlights.into_iter().enumerate().map(
+                        |(idx, (title, desc, bytes, accent, target_path))| {
+                            div()
+                                .id(("ov-diag-hl", idx))
+                                .w_full()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(rgb(theme::BG_CARD))
+                                .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.locate_path_in_disk_tree(&target_path, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .child(color_dot(accent, 6.5))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(rgb(theme::TEXT_PRIMARY))
+                                                        .truncate()
+                                                        .child(title),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .truncate()
+                                                .child(desc),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .font_family(theme::FONT_MONO)
+                                        .text_size(px(12.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme::TEXT_PRIMARY))
+                                        .child(format_bytes(bytes)),
+                                )
+                        },
+                    )),
+            );
+        }
+        Some(panel)
+    } else {
+        None
+    };
+
     div()
         .id("overview-scroll")
         .size_full()
@@ -495,6 +705,7 @@ pub fn render_overview_pane(report: &ScanReport, cx: &mut Context<WinAtlasApp>) 
                 .flex_col()
                 .gap(px(14.0))
                 .child(kpi_row)
+                .children(bloat_section)
                 .child(
                     div()
                         .w_full()
@@ -513,6 +724,72 @@ pub fn render_overview_pane(report: &ScanReport, cx: &mut Context<WinAtlasApp>) 
                 ),
         )
         .into_any_element()
+}
+
+fn diagnostic_mini_card(
+    id: &'static str,
+    title: &str,
+    value: String,
+    subtitle: String,
+    accent_hex: u32,
+    jump_path: Option<String>,
+    cx: &mut Context<WinAtlasApp>,
+) -> AnyElement {
+    let clickable = jump_path.is_some();
+    let mut card = div()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .p(px(10.0))
+        .rounded(px(6.0))
+        .bg(rgb(theme::BG_CARD))
+        .border_1()
+        .border_color(rgb(theme::BORDER_SUBTLE))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(color_dot(accent_hex, 6.5))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .truncate()
+                        .child(title.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .font_family(theme::FONT_MONO)
+                .text_size(px(16.5))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(theme::TEXT_PRIMARY))
+                .child(value),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(rgb(theme::TEXT_MUTED))
+                .truncate()
+                .child(subtitle),
+        );
+
+    if clickable {
+        card = card
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(theme::BG_CARD_HOVER)));
+        if let Some(target) = jump_path {
+            card = card.on_click(cx.listener(move |this, _, _, cx| {
+                this.locate_path_in_disk_tree(&target, cx);
+            }));
+        }
+    }
+
+    card.into_any_element()
 }
 
 fn kpi_card(title: &str, value: String, subtitle: String, accent_hex: u32) -> AnyElement {
