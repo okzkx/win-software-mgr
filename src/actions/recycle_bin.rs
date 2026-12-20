@@ -7,8 +7,9 @@
 //! 3. 逐条记录 `operations.jsonl` 审计日志并提交到本地清册 Git 仓库，绝不提供清空回收站或永久删除接口。
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result, bail};
 use chrono::{Local, Utc};
@@ -20,7 +21,7 @@ use crate::actions::audit_log::{
 use crate::actions::cleanup_risk::{
     CleanupRiskAssessment, CleanupRiskLevel, assess_cleanup_risk,
 };
-use crate::actions::organize::{compute_stable_digest, measure_path_size_safe};
+use crate::actions::organize::compute_stable_digest;
 use crate::actions::safety::{PathSafetyGuard, PathSafetyVerdict, is_path_reparse_point};
 use crate::format::{format_bytes, normalize_path_key};
 use crate::model::ScanReport;
@@ -199,31 +200,36 @@ pub fn create_cleanup_plan(
         };
 
         let is_dir = meta.is_dir();
-        // 若是目录，先检查子树内是否藏有重解析点/目录联接，防止移入回收站时产生意外行为
-        if is_dir && let Some(nested_reparse) = find_nested_reparse_point(path_obj) {
-            let reason = format!(
-                "目录内部包含重解析点/目录联接（{}），为防穿透已硬拦截",
-                nested_reparse.display()
-            );
-            items.push(CleanupPlanItem {
-                path: trimmed,
-                is_dir: true,
-                size_bytes: 0,
-                file_count: 0,
-                risk_level: CleanupRiskLevel::Forbidden,
-                risk_label: CleanupRiskLevel::Forbidden.label().to_string(),
-                risk_code: "NESTED_REPARSE_POINT_PROTECTED".to_string(),
-                owner_label: assessment.owner_label,
-                reason: reason.clone(),
-                review_hint: "请先在资源管理器人工检查该目录内的链接项".to_string(),
-                high_risk_override_reason: None,
-                allowed: false,
-                block_reason: Some(reason),
-            });
-            continue;
-        }
-
-        let (size_bytes, file_count) = measure_path_size_safe(path_obj);
+        let (size_bytes, file_count) = if is_dir {
+            // 优先复用当前内存全盘目录树（顶层 mtime 未变时零磁盘遍历，秒级完成），未命中时回退单遍合并实测
+            let (nested_reparse, sz, fc) =
+                inspect_dir_for_cleanup_preview(path_obj, &meta, report);
+            if let Some(reparse_path) = nested_reparse {
+                let reason = format!(
+                    "目录内部包含重解析点/目录联接（{}），为防穿透已硬拦截",
+                    reparse_path.display()
+                );
+                items.push(CleanupPlanItem {
+                    path: trimmed,
+                    is_dir: true,
+                    size_bytes: 0,
+                    file_count: 0,
+                    risk_level: CleanupRiskLevel::Forbidden,
+                    risk_label: CleanupRiskLevel::Forbidden.label().to_string(),
+                    risk_code: "NESTED_REPARSE_POINT_PROTECTED".to_string(),
+                    owner_label: assessment.owner_label,
+                    reason: reason.clone(),
+                    review_hint: "请先在资源管理器人工检查该目录内的链接项".to_string(),
+                    high_risk_override_reason: None,
+                    allowed: false,
+                    block_reason: Some(reason),
+                });
+                continue;
+            }
+            (sz, fc)
+        } else {
+            (meta.len(), 1)
+        };
 
         let (allowed, override_reason, block_reason) =
             if assessment.risk_level.requires_explicit_high_risk_override() {
@@ -574,6 +580,88 @@ fn windows_recycle_via_ifileoperation(path: &Path) -> Result<()> {
         bail!("调用回收站后原路径仍然存在（可能被其他进程锁定占用）: {}", path.display());
     }
     Ok(())
+}
+
+/// 预览阶段快速核查目录（嵌套重解析点 + 体积 + 文件数）：
+/// 1. 若目标目录已存在于当前内存全盘目录树 `FsTree` 且顶层修改时间一致，直接复用内存树（毫秒级，零磁盘遍历）；
+/// 2. 否则回退单遍磁盘合并遍历（把原本两遍遍历合为一遍，大幅缩短未索引大目录预览耗时）。
+fn inspect_dir_for_cleanup_preview(
+    root: &Path,
+    meta: &std::fs::Metadata,
+    report: Option<&ScanReport>,
+) -> (Option<PathBuf>, u64, u64) {
+    let live_mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    if let Some(rep) = report
+        && !rep.volume_graphs.is_empty()
+    {
+        let raw_path = root.to_string_lossy();
+        for graph in &rep.volume_graphs {
+            if let Some(nid) = graph.tree.find_node_by_path(&raw_path)
+                && let Some(node) = graph.tree.node(nid)
+                && node.is_dir()
+                && node.modified_unix > 0
+                && (live_mtime - node.modified_unix).abs() <= 2
+            {
+                // 纯内存扫描紧凑子树是否含重解析点跳过标记（无任何磁盘 IO）
+                let mut stack = vec![nid];
+                while let Some(cur) = stack.pop() {
+                    for child_id in graph.tree.children(cur) {
+                        let Some(cn) = graph.tree.node(child_id) else {
+                            continue;
+                        };
+                        if cn.is_reparse_skipped() {
+                            return (Some(PathBuf::from(graph.tree.full_path(child_id))), 0, 0);
+                        }
+                        if cn.is_dir() {
+                            stack.push(child_id);
+                        }
+                    }
+                }
+                return (None, node.subtree_size, node.subtree_files as u64);
+            }
+        }
+    }
+
+    inspect_dir_single_pass(root)
+}
+
+/// 单遍合并磁盘遍历：同时检测嵌套重解析点并统计目录体积与文件数（仅在未命中内存树缓存时回退）
+fn inspect_dir_single_pass(root: &Path) -> (Option<PathBuf>, u64, u64) {
+    let mut stack = vec![root.to_path_buf()];
+    let mut total_bytes = 0u64;
+    let mut file_count = 0u64;
+    let mut visited = 0usize;
+
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            visited += 1;
+            if visited > 100_000 {
+                return (None, total_bytes, file_count);
+            }
+            let p = entry.path();
+            if is_path_reparse_point(&p) {
+                return (Some(p), 0, 0);
+            }
+            if let Ok(m) = std::fs::symlink_metadata(&p) {
+                if m.is_dir() {
+                    stack.push(p);
+                } else if m.is_file() {
+                    total_bytes = total_bytes.saturating_add(m.len());
+                    file_count = file_count.saturating_add(1);
+                }
+            }
+        }
+    }
+    (None, total_bytes, file_count)
 }
 
 /// 扫描目录内部是否包含重解析点/目录联接（深度上限保护，防止恶意嵌套穿透）

@@ -4,6 +4,8 @@
 //! Git 仓库或用户磁盘上的任何文件。
 
 use std::collections::HashMap;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -19,7 +21,8 @@ use crate::classifier::convergence::{
 };
 use crate::format::{format_bytes, format_signed_bytes, format_timestamp, normalize_path_key};
 use crate::fs_tree::{
-    cache_path_for_root, list_local_fixed_drives, probe_fast_channels,
+    ScanProgressSnapshot, ScanProgressTracker, ScanStage, cache_path_for_root,
+    list_local_fixed_drives, probe_fast_channels,
 };
 use crate::mcp::protocol::{ToolAnnotations, ToolCallResult, ToolDefinition};
 use crate::mcp::session::McpSession;
@@ -27,7 +30,7 @@ use crate::model::{
     AppRecord, AttributionRole, FileOwnership, FileUnit, FunctionCategory, InstallSource,
     NonAppCategory, ScanReport,
 };
-use crate::scanner::run_full_scan;
+use crate::scanner::{run_full_scan, run_full_scan_with_progress};
 
 const DEFAULT_PAGE_LIMIT: usize = 20;
 const MAX_PAGE_LIMIT: usize = 100;
@@ -367,9 +370,20 @@ pub fn dispatch_readonly_tool(
     name: &str,
     args: &Value,
 ) -> Option<ToolCallResult> {
+    let mut noop = |_progress: u64, _total: u64, _msg: String| {};
+    dispatch_readonly_tool_with_progress(session, name, args, &mut noop)
+}
+
+/// 带 MCP 进度心跳回调的只读分析工具分发入口（长耗时扫描期间每 1.5~2 秒发出阶段进度通知防止客户端超时）
+pub fn dispatch_readonly_tool_with_progress(
+    session: &mut McpSession,
+    name: &str,
+    args: &Value,
+    on_progress: &mut dyn FnMut(u64, u64, String),
+) -> Option<ToolCallResult> {
     match name {
         "winatlas_get_drives_and_status" => Some(handle_get_drives_and_status(session)),
-        "winatlas_scan" => Some(handle_scan(session, args)),
+        "winatlas_scan" => Some(handle_scan(session, args, on_progress)),
         "winatlas_space_overview" => Some(handle_space_overview(session, args)),
         "winatlas_list_apps" => Some(handle_list_apps(session, args)),
         "winatlas_get_app_detail" => Some(handle_get_app_detail(session, args)),
@@ -474,7 +488,11 @@ fn handle_get_drives_and_status(session: &McpSession) -> ToolCallResult {
     )
 }
 
-fn handle_scan(session: &mut McpSession, args: &Value) -> ToolCallResult {
+fn handle_scan(
+    session: &mut McpSession,
+    args: &Value,
+    on_progress: &mut dyn FnMut(u64, u64, String),
+) -> ToolCallResult {
     session.reload_readonly_catalog();
     let mut cfg = session.config().clone();
     if let Some(drives) = args.get("drives").and_then(Value::as_array) {
@@ -512,7 +530,51 @@ fn handle_scan(session: &mut McpSession, args: &Value) -> ToolCallResult {
     }
 
     let rules = session.rules().clone();
-    let report = run_full_scan(&cfg, &rules);
+
+    // 在 scoped 后台线程执行扫描，主线程按 1.5~2s 节流向 MCP 客户端发送标准 notifications/progress 心跳，避免长扫触发 60 秒超时
+    let (tx, rx) = mpsc::channel::<ScanProgressSnapshot>();
+    let tracker = Arc::new(
+        ScanProgressTracker::new(Some(Arc::new(move |snap| {
+            let _ = tx.send(snap);
+        })))
+        .with_throttle_ms(1500),
+    );
+    let tracker_for_poll = Arc::clone(&tracker);
+    on_progress(2, 100, "开始本机扫描：准备采集软件权威锚点与磁盘索引".to_string());
+
+    let report = std::thread::scope(|s| {
+        let scan_cfg = cfg.clone();
+        let scan_rules = rules.clone();
+        let tracker_worker = Arc::clone(&tracker);
+        let handle = s.spawn(move || {
+            run_full_scan_with_progress(&scan_cfg, &scan_rules, Some(&tracker_worker))
+        });
+        drop(tracker);
+
+        let mut last_pct = 2u64;
+        loop {
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(snap) => {
+                    let pct = estimate_scan_progress_percent(&snap, last_pct);
+                    last_pct = pct;
+                    on_progress(pct, 100, format_progress_message(&snap));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if handle.is_finished() {
+                        break;
+                    }
+                    let snap = tracker_for_poll.snapshot();
+                    let pct = estimate_scan_progress_percent(&snap, last_pct);
+                    last_pct = pct;
+                    on_progress(pct, 100, format_progress_message(&snap));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+
+        handle.join().expect("扫描工作线程意外退出")
+    });
+    on_progress(100, 100, format!("扫描完成，总耗时 {} ms", report.duration_ms));
 
     let data = json!({
         "scanned_at": report.scanned_at,
@@ -2399,6 +2461,36 @@ fn handle_git_history_and_diff(session: &mut McpSession, args: &Value) -> ToolCa
             "diff_against_latest": diff_value
         }),
     )
+}
+
+fn estimate_scan_progress_percent(snap: &ScanProgressSnapshot, prev: u64) -> u64 {
+    let base = match snap.stage {
+        ScanStage::DiscoveringAnchors => 12,
+        ScanStage::IndexingVolumes => {
+            // 随已扫文件数平滑推进在 20% ~ 80% 之间
+            let bump = (snap.scanned_files / 25_000).min(60);
+            20 + bump
+        }
+        ScanStage::ConvergingOwnership => 88,
+        ScanStage::Completed => 100,
+    };
+    base.max(prev).min(99)
+}
+
+fn format_progress_message(snap: &ScanProgressSnapshot) -> String {
+    let secs = snap.elapsed_ms as f64 / 1000.0;
+    if snap.scanned_files > 0 {
+        format!(
+            "{}（{}，已索引 {} 文件 / {}，耗时 {:.1}s）",
+            snap.stage.label(),
+            snap.current_target,
+            snap.scanned_files,
+            format_bytes(snap.scanned_bytes),
+            secs
+        )
+    } else {
+        format!("{}（{}，耗时 {:.1}s）", snap.stage.label(), snap.current_target, secs)
+    }
 }
 
 fn locate_node_across_volumes<'a>(
