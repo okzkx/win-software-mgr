@@ -4,7 +4,7 @@ kind: registry
 registry_type: fixes
 title: 待修复清单索引
 ledger_doc: 待修复清单.md
-updated_at: "2026-12-19"
+updated_at: "2026-12-20"
 ---
 
 # 待修复清单索引
