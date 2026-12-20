@@ -1062,6 +1062,405 @@ fn read_physical_file_id(_path: &Path) -> Option<(u32, u64)> {
     None
 }
 
+// ============================================================================
+// 7.2.3：回收站、系统保留空间与大体积应用配置健康提示
+// ============================================================================
+
+/// 回收站内单个大体积明细项
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecycleBinTopItem {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub file_count: u64,
+}
+
+/// 单盘符 `$Recycle.Bin` 独立账本摘要
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VolumeRecycleBinSummary {
+    pub volume_root: String,
+    pub recycle_bin_path: Option<String>,
+    pub total_bytes: u64,
+    pub file_count: u64,
+    pub top_items: Vec<RecycleBinTopItem>,
+}
+
+/// 系统保留核心大文件条目（`pagefile.sys`、`hiberfil.sys`、`swapfile.sys` 等）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemReservedFileEntry {
+    pub volume_root: String,
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub explanation: String,
+}
+
+/// 易膨胀个人数据/缓存大户的“软件内安全清理或迁移”结构化健康提示
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppHealthTip {
+    pub app_or_area: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub tip_kind: String,
+    pub safe_action_guide: String,
+}
+
+/// 回收站、系统保留空间与易膨胀应用健康提示汇总
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemAndHealthSummary {
+    pub recycle_bins: Vec<VolumeRecycleBinSummary>,
+    pub recycle_bin_total_bytes: u64,
+    pub recycle_bin_total_files: u64,
+    pub system_reserved_files: Vec<SystemReservedFileEntry>,
+    pub system_reserved_total_bytes: u64,
+    pub app_health_tips: Vec<AppHealthTip>,
+}
+
+/// 步骤 7.2 统一专项只读诊断报告（供 7.3 MCP 工具与 7.4 桌面端复用）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BloatDiagnosticReport {
+    pub dev_caches: Vec<DevCacheEntry>,
+    pub dev_cache_total_bytes: u64,
+    pub dormant_dev_cache_bytes: u64,
+    pub duplicate_groups: Vec<DuplicateFileGroup>,
+    pub duplicate_reclaimable_bytes: u64,
+    pub split_archive_groups: Vec<SplitArchiveGroup>,
+    pub extracted_archive_candidates: Vec<ExtractedArchiveCandidate>,
+    pub extracted_archive_total_bytes: u64,
+    pub recycle_bins: Vec<VolumeRecycleBinSummary>,
+    pub recycle_bin_total_bytes: u64,
+    pub recycle_bin_total_files: u64,
+    pub system_reserved_files: Vec<SystemReservedFileEntry>,
+    pub system_reserved_total_bytes: u64,
+    pub app_health_tips: Vec<AppHealthTip>,
+}
+
+/// 统一侦察参数
+#[derive(Debug, Clone, Copy)]
+pub struct BloatDiagnosticOptions {
+    pub dev_cache_min_bytes: u64,
+    pub dormant_days: i64,
+    pub duplicate_min_bytes: u64,
+    pub archive_min_bytes: u64,
+    pub health_tip_min_bytes: u64,
+    pub limit_per_section: usize,
+    pub include_duplicate_hash: bool,
+    pub now_unix: i64,
+}
+
+impl Default for BloatDiagnosticOptions {
+    fn default() -> Self {
+        Self {
+            dev_cache_min_bytes: 50 * 1024 * 1024,
+            dormant_days: DEFAULT_DORMANT_DAYS,
+            duplicate_min_bytes: DEFAULT_DUPLICATE_MIN_BYTES,
+            archive_min_bytes: DEFAULT_DUPLICATE_MIN_BYTES,
+            health_tip_min_bytes: 500 * 1024 * 1024,
+            limit_per_section: 30,
+            include_duplicate_hash: true,
+            now_unix: Utc::now().timestamp(),
+        }
+    }
+}
+
+/// 纯内存只读汇总：各盘符 `$Recycle.Bin` 账本、系统保留文件与易膨胀应用健康提示
+pub fn scan_recycle_system_and_health_tips(
+    graphs: &[VolumeAttributionGraph],
+    health_tip_min_bytes: u64,
+    top_recycle_items_per_drive: usize,
+) -> SystemAndHealthSummary {
+    let mut recycle_bins: Vec<VolumeRecycleBinSummary> = Vec::new();
+    let mut recycle_bin_total_bytes = 0u64;
+    let mut recycle_bin_total_files = 0u64;
+    let mut system_reserved_files: Vec<SystemReservedFileEntry> = Vec::new();
+    let mut system_reserved_total_bytes = 0u64;
+    let mut app_health_tips: Vec<AppHealthTip> = Vec::new();
+    let mut seen_tip_paths: HashSet<String> = HashSet::new();
+
+    for graph in graphs {
+        let tree = &graph.tree;
+        let Some(root_id) = tree.root_id() else {
+            continue;
+        };
+
+        // 1. 系统保留根文件（pagefile.sys / hiberfil.sys / swapfile.sys / DumpStack.log.tmp）与 $Recycle.Bin 顶层定位
+        let mut recycle_root_id: Option<NodeId> = None;
+        for cid in tree.children(root_id) {
+            let Some(cn) = tree.node(cid) else {
+                continue;
+            };
+            let cname = tree.node_name(cid);
+            let cname_low = cname.to_ascii_lowercase();
+            if cn.is_dir() && cname_low == "$recycle.bin" {
+                recycle_root_id = Some(cid);
+            } else if !cn.is_dir()
+                && let Some(explanation) = describe_system_reserved_file(&cname_low)
+            {
+                system_reserved_total_bytes =
+                    system_reserved_total_bytes.saturating_add(cn.own_size);
+                system_reserved_files.push(SystemReservedFileEntry {
+                    volume_root: tree.root_path.clone(),
+                    name: cname.to_string(),
+                    path: tree.full_path(cid),
+                    size_bytes: cn.own_size,
+                    explanation: explanation.to_string(),
+                });
+            }
+        }
+
+        // 2. 汇总当前盘符回收站总占用、文件数与前 N 大头项（钻到 SID 子目录下的一级内容，避免只展示一个 S-1-5-21 壳）
+        if let Some(rb_id) = recycle_root_id {
+            let rb_node = tree.node(rb_id);
+            let total_bytes = rb_node.map(|n| n.subtree_size).unwrap_or(0);
+            let file_count = rb_node.map(|n| n.subtree_files as u64).unwrap_or(0);
+            let mut top_candidates: Vec<RecycleBinTopItem> = Vec::new();
+            for sid_child in tree.children(rb_id) {
+                let Some(sn) = tree.node(sid_child) else {
+                    continue;
+                };
+                if sn.is_dir() {
+                    for entry_id in tree.children(sid_child) {
+                        let Some(en) = tree.node(entry_id) else {
+                            continue;
+                        };
+                        if en.subtree_size == 0 {
+                            continue;
+                        }
+                        top_candidates.push(RecycleBinTopItem {
+                            path: tree.full_path(entry_id),
+                            name: tree.node_name(entry_id).to_string(),
+                            is_dir: en.is_dir(),
+                            size_bytes: en.subtree_size,
+                            file_count: if en.is_dir() {
+                                en.subtree_files as u64
+                            } else {
+                                1
+                            },
+                        });
+                    }
+                } else if sn.own_size > 0 {
+                    top_candidates.push(RecycleBinTopItem {
+                        path: tree.full_path(sid_child),
+                        name: tree.node_name(sid_child).to_string(),
+                        is_dir: false,
+                        size_bytes: sn.own_size,
+                        file_count: 1,
+                    });
+                }
+            }
+            top_candidates.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.path.cmp(&b.path)));
+            top_candidates.truncate(top_recycle_items_per_drive.max(1));
+
+            recycle_bin_total_bytes = recycle_bin_total_bytes.saturating_add(total_bytes);
+            recycle_bin_total_files = recycle_bin_total_files.saturating_add(file_count);
+            recycle_bins.push(VolumeRecycleBinSummary {
+                volume_root: tree.root_path.clone(),
+                recycle_bin_path: Some(tree.full_path(rb_id)),
+                total_bytes,
+                file_count,
+                top_items: top_candidates,
+            });
+        } else {
+            recycle_bins.push(VolumeRecycleBinSummary {
+                volume_root: tree.root_path.clone(),
+                recycle_bin_path: None,
+                total_bytes: 0,
+                file_count: 0,
+                top_items: Vec::new(),
+            });
+        }
+
+        // 3. 扫描易膨胀大体积应用数据/模型/虚拟磁盘健康提示（仅给“软件设置内安全清理或迁移”建议，不建议直接暴力删目录）
+        for idx in 1..tree.len() {
+            let id = idx as NodeId;
+            let Some(node) = tree.node(id) else {
+                continue;
+            };
+            if node.subtree_size < health_tip_min_bytes {
+                continue;
+            }
+            if graph.decision_of(id).is_some_and(|d| {
+                d.is_recycle_bin() || matches!(d, AttributionDecision::AccessDenied { .. })
+            }) {
+                continue;
+            }
+            let full_path = tree.full_path(id);
+            let norm = normalize_path_key(&full_path);
+            if let Some((app_or_area, tip_kind, guide)) = match_app_health_tip(&norm, node.is_dir())
+                && seen_tip_paths.insert(norm)
+            {
+                app_health_tips.push(AppHealthTip {
+                    app_or_area: app_or_area.to_string(),
+                    path: full_path,
+                    size_bytes: node.subtree_size,
+                    tip_kind: tip_kind.to_string(),
+                    safe_action_guide: guide.to_string(),
+                });
+            }
+        }
+    }
+
+    system_reserved_files.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
+    app_health_tips.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.path.cmp(&b.path)));
+    app_health_tips.truncate(30);
+
+    SystemAndHealthSummary {
+        recycle_bins,
+        recycle_bin_total_bytes,
+        recycle_bin_total_files,
+        system_reserved_files,
+        system_reserved_total_bytes,
+        app_health_tips,
+    }
+}
+
+/// 一键运行步骤 7.2 全部只读专项侦察（开发构建缓存 + 跨盘重复大文件 + 分卷/已解压压缩包 + 回收站/系统保留/健康提示）
+pub fn run_bloat_diagnostics(
+    graphs: &[VolumeAttributionGraph],
+    opts: BloatDiagnosticOptions,
+) -> BloatDiagnosticReport {
+    let dev_caches = scan_dev_build_caches(
+        graphs,
+        DevCacheScanOptions {
+            min_size_bytes: opts.dev_cache_min_bytes,
+            dormant_days: opts.dormant_days,
+            limit: opts.limit_per_section,
+            now_unix: opts.now_unix,
+        },
+    );
+    let dev_cache_total_bytes: u64 = dev_caches.iter().map(|e| e.size_bytes).sum();
+    let dormant_dev_cache_bytes: u64 = dev_caches
+        .iter()
+        .filter(|e| e.is_dormant)
+        .map(|e| e.size_bytes)
+        .sum();
+
+    let duplicate_groups = if opts.include_duplicate_hash {
+        scan_duplicate_large_files(
+            graphs,
+            DuplicateScanOptions {
+                min_size_bytes: opts.duplicate_min_bytes,
+                limit: opts.limit_per_section,
+                max_hash_candidates: 2000,
+            },
+        )
+    } else {
+        Vec::new()
+    };
+    let duplicate_reclaimable_bytes: u64 =
+        duplicate_groups.iter().map(|g| g.reclaimable_bytes).sum();
+
+    let archives =
+        scan_archives_and_extracted_pairs(graphs, opts.archive_min_bytes, opts.limit_per_section);
+    let extracted_archive_total_bytes: u64 = archives
+        .extracted_archive_candidates
+        .iter()
+        .map(|c| c.archive_size_bytes)
+        .sum();
+
+    let sys_health = scan_recycle_system_and_health_tips(graphs, opts.health_tip_min_bytes, 10);
+
+    BloatDiagnosticReport {
+        dev_caches,
+        dev_cache_total_bytes,
+        dormant_dev_cache_bytes,
+        duplicate_groups,
+        duplicate_reclaimable_bytes,
+        split_archive_groups: archives.split_archive_groups,
+        extracted_archive_candidates: archives.extracted_archive_candidates,
+        extracted_archive_total_bytes,
+        recycle_bins: sys_health.recycle_bins,
+        recycle_bin_total_bytes: sys_health.recycle_bin_total_bytes,
+        recycle_bin_total_files: sys_health.recycle_bin_total_files,
+        system_reserved_files: sys_health.system_reserved_files,
+        system_reserved_total_bytes: sys_health.system_reserved_total_bytes,
+        app_health_tips: sys_health.app_health_tips,
+    }
+}
+
+fn describe_system_reserved_file(name_low: &str) -> Option<&'static str> {
+    match name_low {
+        "pagefile.sys" => Some("Windows 虚拟内存分页文件（受系统锁定保护；可在「系统高级设置 → 性能 → 虚拟内存」中调整大小或迁往其他盘符）"),
+        "hiberfil.sys" => Some("Windows 休眠与快速启动镜像文件（如无需休眠功能，可由用户以管理员身份运行 powercfg /h off 释放）"),
+        "swapfile.sys" => Some("Windows UWP/现代应用专用交换文件（由系统自动管理，严禁手动删除）"),
+        "dumpstack.log.tmp" => Some("Windows 内核蓝屏转储栈临时文件（系统运行期间锁定，勿手动强制删除）"),
+        _ => None,
+    }
+}
+
+fn match_app_health_tip(norm: &str, is_dir: bool) -> Option<(&'static str, &'static str, &'static str)> {
+    if is_dir {
+        if norm.ends_with(r"\microsoft\edge\user data") {
+            return Some((
+                "Microsoft Edge 浏览器配置与缓存",
+                "in_app_cleanup",
+                "请勿直接删除整个 User Data 目录（内含书签、密码与扩展）；建议在 Edge 设置 → 隐私、搜索和服务 → 清除浏览数据中仅清理「缓存的图像和文件」，或仅清理子目录 Cache / Code Cache / Service Worker。",
+            ));
+        }
+        if norm.ends_with(r"\google\chrome\user data") {
+            return Some((
+                "Google Chrome 浏览器配置与缓存",
+                "in_app_cleanup",
+                "请勿直接删除整个 User Data 目录；建议在 Chrome 设置 → 隐私和安全 → 删除浏览数据中清理缓存文件，或在关闭浏览器后仅清理 Default\\Cache 与 Code Cache。",
+            ));
+        }
+        if norm.ends_with(r"\wechat files") || norm.ends_with(r"\xwechat_files") {
+            return Some((
+                "微信聊天记录与缓存文件",
+                "in_app_cleanup_or_migrate",
+                "微信聊天图片、视频与文件容易膨胀至数十 GB；建议在微信「设置 → 通用设置 → 存储空间管理」中按聊天清理缓存，并在「文件管理」里将存储路径安全迁移至空间更充裕的盘符。",
+            ));
+        }
+        if norm.ends_with(r"\tencent files") || norm.ends_with(r"\qqnt") {
+            return Some((
+                "QQ 聊天数据与图片缓存",
+                "in_app_cleanup_or_migrate",
+                "建议在 QQ「设置 → 存储管理」中清理图片/视频缓存，或通过 QQ 内置文件管理功能将个人文件夹迁移到其他盘符，切勿直接删除整个目录导致聊天记录丢失。",
+            ));
+        }
+        if norm.ends_with(r"\larkshell") || norm.ends_with(r"\feishu") {
+            return Some((
+                "飞书 / Lark 缓存与聊天附件",
+                "in_app_cleanup",
+                "建议在飞书「设置 → 通用 → 清理缓存」安全释放缓存空间，避免直接删目录丢失本地离线配置。",
+            ));
+        }
+        if norm.ends_with(r"\stable-diffusion-webui")
+            || norm.ends_with(r"\sd-webui")
+            || norm.ends_with(r"\comfyui")
+            || norm.ends_with(r"\.ollama\models")
+        {
+            return Some((
+                "本地 AI 模型权重与生成缓存",
+                "model_storage_review",
+                "本地大模型与生图权重体积巨大；建议核对已不再使用的旧 Checkpoint/GGUF 模型文件，通过应用内置模型管理（如 ollama rm）或将模型目录配置迁移到空间更大的数据盘。",
+            ));
+        }
+        if norm.ends_with(r"\appdata\local\unity\cache") || norm.ends_with(r"\appdata\roaming\unity\asset store-5.x") {
+            return Some((
+                "Unity 资产与包缓存",
+                "in_app_cleanup_or_migrate",
+                "Unity Package/GI 缓存可安全清理重建；如需避免持续占满 C 盘，可在 Unity Hub 或环境变量 UPM_CACHE_ROOT / GI Cache 设置中把缓存路径改到 D 盘。",
+            ));
+        }
+        if norm.ends_with(r"\steam\steamapps\downloading") || norm.ends_with(r"\steam\steamapps\shadercache") {
+            return Some((
+                "Steam 下载暂存与着色器缓存",
+                "in_app_cleanup",
+                "建议在 Steam「设置 → 下载 → 清除下载缓存」中安全清理，或通过「存储空间」功能将大型游戏整库迁移至其他盘符。",
+            ));
+        }
+    } else if norm.ends_with(r"\ext4.vhdx") || norm.ends_with(r"\docker_data.vhdx") {
+        return Some((
+            "WSL2 / Docker 虚拟磁盘镜像 (.vhdx)",
+            "virtual_disk_compact",
+            "该虚拟磁盘不会在删完容器/文件后自动缩小；严禁直接删除 .vhdx！建议先在 Docker/WSL 内部清理无用镜像（如 docker system prune），再使用 wsl --shutdown 后通过官方 Optimize-VHD 或 diskpart compact vdisk 压缩体积。",
+        ));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1228,6 +1627,65 @@ mod tests {
             arch.extracted_archive_candidates.len(),
             2,
             "应检出分卷与单文件共 2 组已解压压缩包对照项"
+        );
+    }
+
+    #[test]
+    fn summarizes_recycle_bin_system_reserved_and_app_health_tips() {
+        let now = 1_760_000_000i64;
+        let mut tree = FsTree::new(r"C:\", now);
+        let root = tree.root_id().unwrap();
+
+        // 1. 回收站大头明细
+        let rb = tree.add_child(root, "$Recycle.Bin", 0, now, node_flags::IS_DIR);
+        let sid = tree.add_child(rb, "S-1-5-21", 0, now, node_flags::IS_DIR);
+        tree.add_child(sid, "$R1234.iso", 5_000_000_000, now, 0);
+        tree.add_child(sid, "$R5678.zip", 1_500_000_000, now, 0);
+
+        // 2. 系统保留文件
+        tree.add_child(root, "pagefile.sys", 16_000_000_000, now, 0);
+        tree.add_child(root, "hiberfil.sys", 12_000_000_000, now, 0);
+
+        // 3. 易膨胀应用数据与 WSL2 虚拟磁盘
+        let users = tree.add_child(root, "Users", 0, now, node_flags::IS_DIR);
+        let me = tree.add_child(users, "demo", 0, now, node_flags::IS_DIR);
+        let appdata = tree.add_child(me, "AppData", 0, now, node_flags::IS_DIR);
+        let local = tree.add_child(appdata, "Local", 0, now, node_flags::IS_DIR);
+        let ms = tree.add_child(local, "Microsoft", 0, now, node_flags::IS_DIR);
+        let edge = tree.add_child(ms, "Edge", 0, now, node_flags::IS_DIR);
+        let edge_ud = tree.add_child(edge, "User Data", 0, now, node_flags::IS_DIR);
+        tree.add_child(edge_ud, "cache.dat", 2_000_000_000, now, 0);
+
+        let wsl = tree.add_child(local, "Docker", 0, now, node_flags::IS_DIR);
+        tree.add_child(wsl, "docker_data.vhdx", 8_000_000_000, now, 0);
+
+        tree.recompute_aggregates();
+        let mut apps = Vec::new();
+        let graph = converge_volume_tree(
+            tree,
+            &mut apps,
+            &AuthorityAnchorSet::default(),
+            &UserRules::default(),
+        );
+
+        let summary = scan_recycle_system_and_health_tips(&[graph], 500_000_000, 5);
+        assert_eq!(summary.recycle_bin_total_bytes, 6_500_000_000);
+        assert_eq!(summary.recycle_bin_total_files, 2);
+        assert_eq!(summary.recycle_bins[0].top_items.len(), 2);
+        assert_eq!(summary.system_reserved_files.len(), 2);
+        assert_eq!(summary.system_reserved_total_bytes, 28_000_000_000);
+        assert_eq!(summary.app_health_tips.len(), 2);
+        assert!(
+            summary
+                .app_health_tips
+                .iter()
+                .any(|t| t.app_or_area.contains("Edge"))
+        );
+        assert!(
+            summary
+                .app_health_tips
+                .iter()
+                .any(|t| t.tip_kind == "virtual_disk_compact")
         );
     }
 }
