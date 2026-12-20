@@ -2,11 +2,12 @@
 
 use gpui::{AnyElement, Context, div, prelude::*, px, rgb};
 
+use crate::classifier::bloat::build_app_optimization_advice;
 use crate::classifier::convergence::{AttributionDecision, VolumeAttributionGraph};
 use crate::format::{
     format_bytes, format_count, format_timestamp, normalize_path_key, tokenize_identifier,
 };
-use crate::fs_tree::NodeId;
+use crate::fs_tree::{NodeId, list_local_fixed_drives};
 use crate::model::{
     AppRecord, FileOwnership, FileUnit, FunctionCategory, NonAppCategory, ScanReport, UserRules,
 };
@@ -355,6 +356,64 @@ fn render_app_inspector(
                     )
             })),
     );
+
+    // 只读卸载命令、应用内清理与跨盘空间优化建议卡片（7.4.2）
+    let advice = build_app_optimization_advice(app, &list_local_fixed_drives());
+    let mut advice_card = div()
+        .p(px(12.0))
+        .rounded(px(7.0))
+        .bg(rgb(theme::BG_PANEL))
+        .border_1()
+        .border_color(rgb(theme::BORDER_SUBTLE))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(theme::TEXT_PRIMARY))
+                .child("卸载与应用内瘦身建议（只读参考）"),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .line_height(px(17.0))
+                .text_color(rgb(theme::TEXT_SECONDARY))
+                .child(advice.uninstall_command_suggestion),
+        );
+    if let Some(winget_cmd) = advice.winget_alternative {
+        advice_card = advice_card.child(
+            div()
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(4.0))
+                .bg(rgb(theme::BG_CARD))
+                .font_family(theme::FONT_MONO)
+                .text_size(px(10.5))
+                .text_color(rgb(theme::TEXT_SECONDARY))
+                .child(format!("Winget 参考：{winget_cmd}")),
+        );
+    }
+    if let Some(cleanup_tip) = advice.in_app_cleanup_guide {
+        advice_card = advice_card.child(
+            div()
+                .text_size(px(11.0))
+                .line_height(px(17.0))
+                .text_color(rgb(theme::ACCENT_AMBER))
+                .child(format!("应用内清理：{cleanup_tip}")),
+        );
+    }
+    if let Some(mig_tip) = advice.cross_drive_migration_advice {
+        advice_card = advice_card.child(
+            div()
+                .text_size(px(11.0))
+                .line_height(px(17.0))
+                .text_color(rgb(theme::ACCENT_CERULEAN))
+                .child(format!("跨盘搬家：{mig_tip}")),
+        );
+    }
+    content = content.child(advice_card);
 
     // 调整功能分类（12 类一键切换）
     content = content.child(

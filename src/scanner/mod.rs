@@ -1166,6 +1166,20 @@ fn assemble_report_full(
         .map(|g| g.conservation.clone())
         .collect();
 
+    // 预计算零读盘专项空间体检摘要（开发构建缓存 / 分卷与已解压压缩包 / 回收站 / 系统保留 / 应用健康提示），供桌面端零延迟展示
+    let bloat_summary = if volume_graphs.is_empty() {
+        crate::classifier::bloat::BloatDiagnosticReport::default()
+    } else {
+        crate::classifier::bloat::run_bloat_diagnostics(
+            &volume_graphs,
+            crate::classifier::bloat::BloatDiagnosticOptions {
+                include_duplicate_hash: false,
+                limit_per_section: 16,
+                ..Default::default()
+            },
+        )
+    };
+
     ScanReport {
         scanned_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         duration_ms,
@@ -1183,5 +1197,6 @@ fn assemble_report_full(
         volume_graphs,
         volume_conservations,
         authority_anchors,
+        bloat_summary,
     }
 }

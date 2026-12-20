@@ -13,8 +13,9 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::classifier::convergence::{AttributionDecision, VolumeAttributionGraph};
-use crate::format::{normalize_path_key, slugify_id};
-use crate::fs_tree::{FsTree, NO_NODE, NodeId};
+use crate::format::{format_bytes, normalize_path_key, slugify_id};
+use crate::fs_tree::{FsTree, LocalDriveInfo, NO_NODE, NodeId};
+use crate::model::{AppRecord, AttributionRole, InstallSource};
 
 /// 默认判定“长期沉睡项目”的未修改天数阈值
 pub const DEFAULT_DORMANT_DAYS: i64 = 30;
@@ -1461,6 +1462,220 @@ fn match_app_health_tip(norm: &str, is_dir: bool) -> Option<(&'static str, &'sta
     None
 }
 
+// ============================================================================
+// 7.4.2：只读卸载命令、应用内清理指引与跨盘空间迁移建议（绝不自动执行卸载或创建目录联接）
+// ============================================================================
+
+/// 面向单个应用的只读卸载、应用内瘦身与跨盘搬家建议
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppOptimizationAdvice {
+    pub uninstall_method: String,
+    pub uninstall_command_suggestion: String,
+    pub winget_alternative: Option<String>,
+    pub in_app_cleanup_guide: Option<String>,
+    pub cross_drive_migration_advice: Option<String>,
+    pub safety_note: String,
+}
+
+/// 为任意应用生成严格只读的卸载命令指引、应用内缓存清理步骤与跨盘空间优化建议
+pub fn build_app_optimization_advice(
+    app: &AppRecord,
+    drives: &[LocalDriveInfo],
+) -> AppOptimizationAdvice {
+    let name_low = app.name.to_ascii_lowercase();
+    let pub_low = app
+        .publisher
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // 1. 识别标准卸载方式与只读命令（含 Winget / 微软商店 / 包管理器 / 传统卸载项 / 绿色便携）
+    let (uninstall_method, uninstall_command_suggestion, winget_alternative) =
+        match app.install_source {
+            InstallSource::StorePackage => (
+                "store_package".to_string(),
+                format!(
+                    "前往「Windows 设置 → 应用 → 已安装的应用」卸载「{}」，或由用户手动在 PowerShell 运行：Get-AppxPackage *{}* | Remove-AppxPackage",
+                    app.name,
+                    app.id.trim_start_matches("appx-")
+                ),
+                Some(format!("winget uninstall --name \"{}\"", app.name)),
+            ),
+            InstallSource::PackageManager => {
+                let cmd = if pub_low.contains("scoop") {
+                    format!("scoop uninstall {}", app.name)
+                } else if pub_low.contains("cargo") {
+                    format!("cargo uninstall {}", app.name)
+                } else if pub_low.contains("uv") {
+                    format!("uv tool uninstall {}", app.name)
+                } else if pub_low.contains("npm") {
+                    format!("npm uninstall -g {}", app.name)
+                } else {
+                    format!("winget uninstall --name \"{}\"", app.name)
+                };
+                (
+                    "package_manager".to_string(),
+                    format!("由包管理器维护，建议用户在终端手动执行：{cmd}"),
+                    None,
+                )
+            }
+            InstallSource::Portable => (
+                "portable_manual".to_string(),
+                match app.install_location.as_deref() {
+                    Some(loc) => format!(
+                        "绿色便携软件无系统卸载注册表项；请先退出程序，确认数据已备份后再将目录 {loc} 移入回收站"
+                    ),
+                    None => "绿色便携软件无系统卸载入口；确认不再使用后可手动移入回收站".to_string(),
+                },
+                None,
+            ),
+            InstallSource::GitCloned => (
+                "git_repo_manual".to_string(),
+                "本地 Git 克隆工具仓库；请先确认本地无未推送提交或私密配置后再手动归档或清理"
+                    .to_string(),
+                None,
+            ),
+            InstallSource::RegistrySystem
+            | InstallSource::RegistryUser
+            | InstallSource::DownloadedInstaller => {
+                let suggestion = match app.uninstall_command.as_deref() {
+                    Some(cmd) if !cmd.trim().is_empty() => format!(
+                        "系统登记卸载入口：{}（或前往「Windows 设置 → 应用 → 已安装的应用」卸载）",
+                        cmd.trim()
+                    ),
+                    _ => format!(
+                        "前往「Windows 设置 → 应用 → 已安装的应用」搜索并卸载「{}」",
+                        app.name
+                    ),
+                };
+                (
+                    "registry_uninstaller".to_string(),
+                    suggestion,
+                    Some(format!("winget uninstall --name \"{}\"", app.name)),
+                )
+            }
+        };
+
+    // 2. 应用内安全清理指引
+    let cache_bytes = app
+        .role_bytes
+        .get(&AttributionRole::CacheAndLogs)
+        .copied()
+        .unwrap_or(0);
+    let in_app_cleanup_guide = if name_low.contains("edge") {
+        Some("在 Edge「设置 → 隐私、搜索和服务 → 清除浏览数据」中勾选「缓存的图像和文件」释放缓存，切勿直接删除整个 User Data 目录。".to_string())
+    } else if name_low.contains("chrome") {
+        Some("在 Chrome「设置 → 隐私和安全 → 删除浏览数据」中清理缓存图片与文件，保留书签与密码配置。".to_string())
+    } else if name_low.contains("wechat") || name_low.contains("微信") {
+        Some("在微信「设置 → 通用设置 → 存储空间管理」中清理缓存与大体积聊天视频/文件，可在「文件管理」中安全更改存储路径。".to_string())
+    } else if name_low.contains("qq") && !name_low.contains("qqmusic") && !name_low.contains("音乐") {
+        Some("在 QQ「设置 → 存储管理」中清理图片与视频缓存，避免直接删除个人聊天数据目录。".to_string())
+    } else if name_low.contains("feishu") || name_low.contains("lark") || name_low.contains("飞书") {
+        Some("在飞书「设置 → 通用 → 清理缓存」中安全清理离线缓存与附件缓存。".to_string())
+    } else if name_low.contains("steam") {
+        Some("在 Steam「设置 → 下载 → 清除下载缓存」中释放下载暂存，或通过「设置 → 存储空间」将不常玩的大游戏迁移至其他盘符。".to_string())
+    } else if name_low.contains("unity") {
+        Some("可在 Unity Hub / 编辑器 Preferences → GI Cache 清理光照与包缓存，并将长久未动工程下的 Library/ 移入回收站。".to_string())
+    } else if name_low.contains("docker") {
+        Some("建议先运行 docker system prune 清理无用镜像与卷，再在 wsl --shutdown 后通过官方磁盘压缩命令回收 .vhdx 空间，切勿直接删除 .vhdx。".to_string())
+    } else if name_low.contains("nvidia") {
+        Some("NVIDIA 着色器缓存（AppData\\Local\\NVIDIA\\DXCache）属于可再生缓存，关闭游戏与 3D 软件后可安全移入回收站重建。".to_string())
+    } else if cache_bytes >= 100 * 1024 * 1024 {
+        Some(format!(
+            "检测到该应用关联约 {} 可再生缓存/日志；建议优先在软件设置中清理缓存，或关闭软件后仅预览清理其缓存目录。",
+            format_bytes(cache_bytes)
+        ))
+    } else {
+        None
+    };
+
+    // 3. 基于各固定盘符剩余比例与容量的跨盘迁移只读建议（例如 C 盘紧张时提示迁往空间更充裕的 D 盘）
+    let cross_drive_migration_advice = build_cross_drive_advice(app, &name_low, drives);
+
+    AppOptimizationAdvice {
+        uninstall_method,
+        uninstall_command_suggestion,
+        winget_alternative,
+        in_app_cleanup_guide,
+        cross_drive_migration_advice,
+        safety_note: "以上卸载命令与跨盘搬家指引严格只读供参考，WinAtlas 绝不自动调用第三方卸载器或创建 NTFS 目录联接。".to_string(),
+    }
+}
+
+fn build_cross_drive_advice(
+    app: &AppRecord,
+    name_low: &str,
+    drives: &[LocalDriveInfo],
+) -> Option<String> {
+    if drives.len() < 2 {
+        return None;
+    }
+    let current_drive_prefix = app
+        .install_location
+        .as_deref()
+        .and_then(|p| p.get(..3))
+        .map(|s| s.to_ascii_uppercase())
+        .unwrap_or_else(|| r"C:\".to_string());
+
+    let cur_drive = drives
+        .iter()
+        .find(|d| d.root_path.to_ascii_uppercase().starts_with(&current_drive_prefix))?;
+    let cur_free_ratio = if cur_drive.total_bytes > 0 {
+        cur_drive.free_bytes as f64 / cur_drive.total_bytes as f64
+    } else {
+        1.0
+    };
+    let cur_is_tight = cur_free_ratio < 0.22 || cur_drive.free_bytes < 60 * 1024 * 1024 * 1024;
+    if !cur_is_tight {
+        return None;
+    }
+
+    let best_target = drives
+        .iter()
+        .filter(|d| !d.root_path.eq_ignore_ascii_case(&cur_drive.root_path))
+        .filter(|d| d.free_bytes >= 50 * 1024 * 1024 * 1024)
+        .max_by_key(|d| d.free_bytes)?;
+
+    let target_root = best_target.root_path.trim_end_matches('\\');
+    let cur_root = cur_drive.root_path.trim_end_matches('\\');
+    let cur_free_str = format_bytes(cur_drive.free_bytes);
+    let target_free_str = format_bytes(best_target.free_bytes);
+
+    let specific_steps = if name_low.contains("unity") {
+        format!(
+            "建议在 Unity Hub 修改编辑器安装路径到 {target_root}\\UnityEditors，并设置环境变量 UPM_CACHE_ROOT={target_root}\\UnityCache\\upm 及在编辑器 Preferences → GI Cache 改到 {target_root}\\UnityCache\\gi。"
+        )
+    } else if name_low.contains("steam") {
+        format!(
+            "建议在 Steam「设置 → 存储空间」新增 {target_root}\\SteamLibrary，并将大型游戏通过 Steam 内置「移动」按钮迁移过去。"
+        )
+    } else if name_low.contains("wechat") || name_low.contains("微信") {
+        format!(
+            "建议在微信「设置 → 文件管理 → 更改」中将微信文件目录迁移至 {target_root}\\WeChat Files，由微信客户端自动安全搬运。"
+        )
+    } else if name_low.contains("qq") && !name_low.contains("音乐") {
+        format!(
+            "建议在 QQ「设置 → 文件管理」中将个人文件夹目录迁移至 {target_root}\\Tencent Files。"
+        )
+    } else if name_low.contains("edge") || name_low.contains("chrome") {
+        format!(
+            "建议在浏览器「设置 → 下载」将默认下载目录改至 {target_root}\\Downloads，避免下载大文件持续挤占 {cur_root}。"
+        )
+    } else if app.display_bytes() >= 500 * 1024 * 1024 {
+        format!(
+            "该软件体积较大（{}），如允许重新安装，建议卸载后重装时将安装与数据目录改选至 {target_root}\\Softwares。",
+            format_bytes(app.display_bytes())
+        )
+    } else {
+        return None;
+    };
+
+    Some(format!(
+        "当前所在盘 {cur_root} 剩余仅 {cur_free_str}（{:.1}%），而 {target_root} 剩余 {target_free_str}：{specific_steps}",
+        cur_free_ratio * 100.0
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1686,6 +1901,67 @@ mod tests {
                 .app_health_tips
                 .iter()
                 .any(|t| t.tip_kind == "virtual_disk_compact")
+        );
+    }
+
+    #[test]
+    fn builds_readonly_uninstall_cleanup_and_cross_drive_advice() {
+        let mut unity = AppRecord {
+            id: "unity6".to_string(),
+            name: "Unity 6000.1.0f1".to_string(),
+            version: Some("6000.1.0f1".to_string()),
+            publisher: Some("Unity Technologies".to_string()),
+            install_source: InstallSource::RegistrySystem,
+            function_category: crate::model::FunctionCategory::CreativeAndDesign,
+            function_overridden: false,
+            function_reason: String::new(),
+            install_location: Some(r"C:\Program Files\Unity\Hub\Editor\6000.1.0f1".to_string()),
+            executable_path: None,
+            uninstall_command: Some(r#""C:\Program Files\Unity\Uninstall.exe""#.to_string()),
+            install_date: None,
+            estimated_registry_bytes: None,
+            attributed_bytes: 5 * 1024 * 1024 * 1024,
+            attributed_file_count: 100,
+            attributed_unit_ids: Vec::new(),
+            role_bytes: Default::default(),
+            shortcuts: Vec::new(),
+            identity_tokens: Vec::new(),
+            git_info: None,
+        };
+        unity
+            .role_bytes
+            .insert(AttributionRole::CacheAndLogs, 10 * 1024 * 1024 * 1024);
+
+        let drives = vec![
+            LocalDriveInfo {
+                root_path: r"C:\".to_string(),
+                label: "Windows".to_string(),
+                file_system: "NTFS".to_string(),
+                total_bytes: 500 * 1024 * 1024 * 1024,
+                used_bytes: 465 * 1024 * 1024 * 1024,
+                free_bytes: 35 * 1024 * 1024 * 1024,
+            },
+            LocalDriveInfo {
+                root_path: r"D:\".to_string(),
+                label: "Data".to_string(),
+                file_system: "NTFS".to_string(),
+                total_bytes: 1000 * 1024 * 1024 * 1024,
+                used_bytes: 500 * 1024 * 1024 * 1024,
+                free_bytes: 500 * 1024 * 1024 * 1024,
+            },
+        ];
+
+        let advice = build_app_optimization_advice(&unity, &drives);
+        assert_eq!(advice.uninstall_method, "registry_uninstaller");
+        assert!(advice.uninstall_command_suggestion.contains("Uninstall.exe"));
+        assert!(advice.winget_alternative.as_deref().unwrap().contains("winget uninstall"));
+        assert!(advice.in_app_cleanup_guide.as_deref().unwrap().contains("GI Cache"));
+        assert!(
+            advice
+                .cross_drive_migration_advice
+                .as_deref()
+                .unwrap()
+                .contains("UPM_CACHE_ROOT=D:")
         );
     }
 }
