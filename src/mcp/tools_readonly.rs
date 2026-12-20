@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use crate::actions::cleanup_risk::{CleanupRiskLevel, assess_cleanup_risk};
 use crate::actions::safety::{PathSafetyGuard, is_descendant_of};
 use crate::classifier::bloat::{
-    BloatDiagnosticOptions, run_bloat_diagnostics, scan_recycle_system_and_health_tips,
+    BloatDiagnosticOptions, build_app_optimization_advice, run_bloat_diagnostics,
+    scan_recycle_system_and_health_tips,
 };
 use crate::classifier::boundary::DirectoryBoundaryKind;
 use crate::classifier::convergence::{
@@ -1171,6 +1172,8 @@ fn handle_get_app_detail(session: &mut McpSession, args: &Value) -> ToolCallResu
         .collect();
 
     let note = session.rules().app_notes.get(&app.id).cloned();
+    let drives = list_local_fixed_drives();
+    let optimization_advice = build_app_optimization_advice(app, &drives);
 
     let summary = format!(
         "应用「{}」（{}）当前归属于「{}」，实测归属 {}（展示空间 {}，共 {} 个归属目录/文件单元）。",
@@ -1208,6 +1211,7 @@ fn handle_get_app_detail(session: &mut McpSession, args: &Value) -> ToolCallResu
             "role_breakdown": role_breakdown,
             "shortcuts": app.shortcuts,
             "git_info": app.git_info,
+            "optimization_advice": optimization_advice,
             "total_attributed_units": total_units,
             "attributed_units": unit_items
         }),

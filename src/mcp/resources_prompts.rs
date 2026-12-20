@@ -143,13 +143,14 @@ pub fn get_prompt(name: &str, args: Option<&Value>) -> Result<Value, String> {
                 .map(|d| format!("本次请重点关注盘符 `{d}`，若尚未全盘索引则先调用 `winatlas_scan(drives: [\"{d}\"])`。"))
                 .unwrap_or_else(|| "请先调用 `winatlas_get_drives_and_status` 查看全部本机盘符剩余空间，再决定需要扫描的盘符。".to_string());
             let prompt_text = format!(
-                "请使用 WinAtlas MCP 只读分析工具帮我完成一次全盘空间瘦身诊断：\n\
+                "请使用 WinAtlas MCP 只读分析工具帮我完成一次深度全盘空间瘦身诊断：\n\
                  1. {drive_hint}\n\
-                 2. 调用 `winatlas_space_overview` 查看 12 大功能领域与 11 类非应用分类占用排行。\n\
-                 3. 如已全盘索引，调用 `winatlas_browse_disk_tree` 逐层下钻占用最大的前 3 个目录，确认它们属于哪个软件或非应用类别。\n\
-                 4. 调用 `winatlas_find_cleanup_candidates` 筛查孤立软件残留、旧安装包和可再生缓存。\n\
-                 5. 用普通人一眼能看懂的中文总结：钱/空间花在哪里、哪些绝不能删（系统/软件本体/源码/个人文档）、哪些可以下一步预览整理或清理。\n\
-                 【严格要求】本次诊断全程只读，严禁调用任何移动或清理执行工具。"
+                 2. 调用 `winatlas_space_overview` 查看对齐全盘 100% 字节守恒的 12 大功能领域、11 类非应用分类、系统回收站与系统保留文件占比。\n\
+                 3. 调用 `winatlas_find_dev_and_duplicate_bloat` 一键排查可重建的开发构建缓存（Unity Library、Rust target、node_modules、崩溃转储）、跨盘重复大文件、已解压待核对压缩包、各盘回收站明细及浏览器/聊天软件健康提示。\n\
+                 4. 调用 `winatlas_find_cleanup_candidates`（支持按 `drive` 与 `risk_level` 筛选）列出已过安全守卫、含应用级缓存（如 NVIDIA DXCache、Unity cache）且无父子双计的候选清单；需要直出某盘最大单文件时可不填 `query` 调用 `winatlas_search_files(drive: ..., only_files: true)`。\n\
+                 5. 对占用较大的陈旧软件，调用 `winatlas_get_app_detail` 获取只读的卸载命令指引、应用内清理步骤与跨盘搬家建议（如 C 盘紧张时迁往 D 盘）。\n\
+                 6. 用普通人一眼能看懂的中文总结：空间花在哪里、哪些绝不能删（系统/软件本体/虚拟磁盘 .vhdx/源码/个人文档）、哪些最安全最肥且可下一步预览清理或软件内瘦身。\n\
+                 【严格要求】本次诊断全程只读，严禁调用任何移动或清理执行工具，严禁自动卸载软件或创建目录联接。"
             );
             Ok(json!({
                 "description": "全盘空间瘦身诊断标准工作流（严格只读）",
@@ -220,8 +221,9 @@ const SAFETY_POLICY_MARKDOWN: &str = r#"# WinAtlas（视界清册）AI 助手磁
 本 MCP 服务仅运行在本机标准输入输出（`stdio`）通道，旨在协助用户**看清硬盘归属、有序归档杂乱文件、在安全护栏下清理冗余垃圾**。所有接入的 AI 助手必须无条件遵守以下红线：
 
 ## 1. 先分析、再预览、获用户拍板后执行
-- **只读侦察优先**：先使用 `winatlas_get_drives_and_status`、`winatlas_scan`、`winatlas_space_overview`、`winatlas_browse_disk_tree`、`winatlas_explain_path` 与 `winatlas_find_cleanup_candidates` 查清真实占用与归属证据。
+- **只读侦察优先**：先使用 `winatlas_get_drives_and_status`、`winatlas_scan`、`winatlas_space_overview`、`winatlas_find_dev_and_duplicate_bloat`、`winatlas_browse_disk_tree`、`winatlas_search_files`、`winatlas_explain_path` 与 `winatlas_find_cleanup_candidates` 查清真实占用与归属证据。
 - **严禁绕过两阶段确认**：任何文件归档移动必须先调用 `winatlas_plan_organize`，任何清理必须先调用 `winatlas_plan_cleanup`，向用户完整汇报放行项、拦截项、体积与风险等级，**待用户明确同意后**再凭一次性 `plan_id` 与摘要 `digest` 执行。
+- **卸载与跨盘搬家仅给只读建议**：`winatlas_get_app_detail` 提供的卸载命令、应用内清理与跨盘搬家步骤仅供参考，绝不自动调用第三方卸载器或创建 NTFS 目录联接。
 
 ## 2. 严禁静默永久删除与清空回收站
 - 所有清理操作一律走 Windows Shell `IFileOperation` 移入 **Windows 回收站**，本服务不提供永久删除、不提供清空回收站、也不提供后台自动定时清理。
@@ -236,7 +238,7 @@ const SAFETY_POLICY_MARKDOWN: &str = r#"# WinAtlas（视界清册）AI 助手磁
 - Windows 重解析点、目录联接（Junction）与符号链接（严禁穿透搬动或删除指向目标）。
 
 ## 4. 高风险个人资产默认保护（`HighProtected`）
-- 包含 `.git` 的源码工程、个人文档、影音素材、游戏存档及应用用户数据/配置目录默认拦截，不进入可执行清理清单；仅在用户明确指定并给出理由时才允许在预览中豁免，且同样只移入回收站。
+- 包含 `.git` 的源码工程、虚拟磁盘镜像（`.vhd`/`.vhdx`/`.vmdk`/`.qcow2`/`.vdi`，严防误删 WSL2/Docker/虚拟机数据）、多应用厂商共享容器目录（如 `AppData\Local\Microsoft`）、个人文档、影音素材、游戏存档及应用用户数据/配置目录默认拦截，不进入可执行清理清单；仅在用户明确指定并给出理由时才允许在预览中豁免，且同样只移入回收站。
 
 ## 5. 全程留痕与可恢复保障
 - 每一次磁盘归档移动、撤销与回收站清理都会逐条记入 `%LOCALAPPDATA%\WinAtlas\catalog\operations.jsonl` 并纳入本地 Git 追踪（绝不自动 `git push`）。
