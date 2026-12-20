@@ -11,6 +11,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::safety::{PathSafetyGuard, PathSafetyVerdict};
+use crate::classifier::boundary::{
+    DirectoryBoundaryKind, is_app_data_vendor_container, is_regenerable_cache_dir_name,
+};
 use crate::classifier::convergence::AttributionDecision;
 use crate::format::normalize_path_key;
 use crate::model::{AttributionRole, FileOwnership, NonAppCategory, ScanReport};
@@ -82,6 +85,27 @@ pub fn assess_cleanup_risk(
 
     let path_obj = Path::new(trimmed);
 
+    // 1B. 多应用厂商容器目录保护（如 AppData\Local\Microsoft / Programs / Packages / Tencent）
+    let norm_key = normalize_path_key(trimmed);
+    let leaf_low = path_obj
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if is_app_data_vendor_container(&norm_key, &leaf_low) {
+        return CleanupRiskAssessment {
+            path: trimmed.to_string(),
+            risk_level: CleanupRiskLevel::HighProtected,
+            risk_label: CleanupRiskLevel::HighProtected.label().to_string(),
+            code: "MULTI_APP_CONTAINER_PROTECTED".to_string(),
+            owner_label: "多应用共享容器目录".to_string(),
+            reason: "该目录为多应用共享容器（如 Microsoft/Programs/Packages/Tencent），内部包含多个独立软件数据，默认拦截整体清理"
+                .to_string(),
+            review_hint: "请展开浏览其内部具体子目录或缓存目录，切勿整体清理容器".to_string(),
+            allowed_by_default: false,
+        };
+    }
+
     // 2. 源码/Git 仓库硬保护检查（即使尚未扫描或位于任意普通目录）
     if contains_git_repository(path_obj) {
         return CleanupRiskAssessment {
@@ -111,10 +135,22 @@ pub fn assess_cleanup_risk(
 fn assess_from_scan_report(path: &str, report: &ScanReport) -> Option<CleanupRiskAssessment> {
     // 优先查全盘目录树归属图
     for graph in &report.volume_graphs {
-        if let Some(nid) = graph.tree.find_node_by_path(path)
-            && let Some(dec) = graph.decision_of(nid)
-        {
-            return Some(assess_from_decision(path, dec));
+        if let Some(nid) = graph.tree.find_node_by_path(path) {
+            if graph.boundary_of(nid) == Some(DirectoryBoundaryKind::MultiAppContainer) {
+                return Some(CleanupRiskAssessment {
+                    path: path.to_string(),
+                    risk_level: CleanupRiskLevel::HighProtected,
+                    risk_label: CleanupRiskLevel::HighProtected.label().to_string(),
+                    code: "MULTI_APP_CONTAINER_PROTECTED".to_string(),
+                    owner_label: "多应用共享容器目录".to_string(),
+                    reason: "目录边界识别为多应用共享容器，默认拦截整体清理".to_string(),
+                    review_hint: "请展开查看内部具体的子目录或缓存项后再决定".to_string(),
+                    allowed_by_default: false,
+                });
+            }
+            if let Some(dec) = graph.decision_of(nid) {
+                return Some(assess_from_decision(path, dec));
+            }
         }
     }
 
@@ -135,7 +171,20 @@ fn assess_from_scan_report(path: &str, report: &ScanReport) -> Option<CleanupRis
             role,
             evidence,
             ..
-        } => assess_attributed(path, app_name, *role, evidence),
+        } => {
+            // 若命中父级应用数据/配置单元，但目标子路径本身是标准可再生缓存目录（如 NVIDIA\DXCache、Unity\cache），自动降级为 CacheAndLogs
+            let effective_role = if matches!(role, AttributionRole::UserData | AttributionRole::Config)
+                && Path::new(path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|n| is_regenerable_cache_dir_name(&n.to_ascii_lowercase()))
+            {
+                AttributionRole::CacheAndLogs
+            } else {
+                *role
+            };
+            assess_attributed(path, app_name, effective_role, evidence)
+        }
         FileOwnership::NonApp {
             category, reason, ..
         } => assess_non_app(path, *category, reason),

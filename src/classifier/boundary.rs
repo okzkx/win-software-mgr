@@ -119,7 +119,103 @@ const BUILTIN_CONTAINER_NAMES: &[&str] = &[
     "游戏",
 ];
 
-/// 应用内部常见的可执行子目录名（若其父目录不是容器或构建目录，应向上收拢到父目录作为真正的应用根）
+/// 常见多应用厂商容器目录名（在 AppData/ProgramData/Program Files 下作为共享容器，避免误报成孤立软件残留）
+pub const APP_DATA_VENDOR_CONTAINERS: &[&str] = &[
+    "microsoft",
+    "programs",
+    "packages",
+    "publishers",
+    "nvidia corporation",
+    "google",
+    "adobe",
+    "jetbrains",
+    "tencent",
+    "bytedance",
+    "intel",
+    "amd",
+    "valve",
+    "apple",
+    "common files",
+    "mozilla",
+    "unity technologies",
+    "epic games",
+    "riot games",
+    "mihoyo",
+    "netease",
+    "kingsoft",
+    "electronic arts",
+    "ubisoft",
+    "blizzard entertainment",
+    "asus",
+    "logitech",
+    "razer",
+    "corsair",
+    "steelseries",
+    "windowsapps",
+];
+
+/// 判断路径是否为 AppData/ProgramData/Program Files 下的多应用厂商共享容器
+pub fn is_app_data_vendor_container(norm_path: &str, name_low: &str) -> bool {
+    if !APP_DATA_VENDOR_CONTAINERS.contains(&name_low) {
+        return false;
+    }
+    norm_path.contains(r"\appdata\local\")
+        || norm_path.contains(r"\appdata\roaming\")
+        || norm_path.contains(r"\appdata\locallow\")
+        || norm_path.contains(r"\programdata\")
+        || norm_path.contains(r"\program files\")
+        || norm_path.contains(r"\program files (x86)\")
+}
+
+/// 判断目录名是否为严格可再生的应用缓存/日志/崩溃转储子目录（不含 Local Storage/IndexedDB 等有状态数据库）
+pub fn is_regenerable_cache_dir_name(name_low: &str) -> bool {
+    if matches!(name_low, "package cache" | "msocache") {
+        return false;
+    }
+    if matches!(
+        name_low,
+        "cache"
+            | "caches"
+            | "dxcache"
+            | "d3dscache"
+            | "glcache"
+            | "nv_cache"
+            | "amd_cache"
+            | "shadercache"
+            | "shader_cache"
+            | "grshadercache"
+            | "gpucache"
+            | "code cache"
+            | "codecache"
+            | "dawncache"
+            | "dawnwebgpucache"
+            | "dawngraphitecache"
+            | "webcache"
+            | "inetcache"
+            | "httpcache"
+            | "http_cache"
+            | "media cache"
+            | "mediacache"
+            | "logs"
+            | "log"
+            | "crashdumps"
+            | "crashpad"
+            | "crashreports"
+            | "temp"
+            | "tmp"
+            | "thumbnails"
+            | "iconcache"
+            | "localcache"
+            | "tempstate"
+            | "gi_cache"
+            | "gpcache"
+            | "squirreltemp"
+            | "updatecache"
+    ) {
+        return true;
+    }
+    name_low.ends_with("cache") || name_low.ends_with("caches")
+}
 const APP_INTERNAL_BIN_DIRS: &[&str] = &[
     "bin",
     "bin64",
@@ -239,7 +335,8 @@ pub fn analyze_tree_boundaries(tree: &FsTree, rules: &UserRules) -> TreeBoundary
 
         let is_explicit_container = (node_id == 0 && is_volume_root_path(&tree.root_path))
             || user_containers.contains(&full_norm)
-            || BUILTIN_CONTAINER_NAMES.contains(&name_low.as_str());
+            || BUILTIN_CONTAINER_NAMES.contains(&name_low.as_str())
+            || is_app_data_vendor_container(&full_norm, &name_low);
 
         if is_explicit_container {
             entries[idx] = Some(NodeBoundaryInfo {

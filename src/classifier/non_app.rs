@@ -181,10 +181,12 @@ fn classify_non_app_core(unit: &FileUnit, rules: &UserRules) -> FileOwnership {
     }
 
     // 7. 位于 AppData / ProgramData / Program Files 且未匹配到任何已安装应用的目录 → 孤立软件残留
+    // 跳过明确的多应用厂商共享容器（如 Microsoft/Programs/Packages/NVIDIA Corporation），避免误报整体容器为残留
     if unit.is_dir
         && (unit.root_kind.is_app_data_root()
             || unit.root_kind.is_install_root()
             || unit.root_kind == ScanRootKind::UserDotDir)
+        && !crate::classifier::boundary::APP_DATA_VENDOR_CONTAINERS.contains(&lower_name.as_str())
     {
         let evidence = if unit.has_cache_or_log_signals {
             format!(

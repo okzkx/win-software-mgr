@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::KNOWN_APP_DATA_ALIASES;
 use crate::classifier::boundary::{
-    DirectoryBoundaryKind, TreeBoundaryMap, analyze_tree_boundaries,
+    DirectoryBoundaryKind, TreeBoundaryMap, analyze_tree_boundaries, is_regenerable_cache_dir_name,
 };
 use crate::classifier::fingerprint::StructureFingerprint;
 use crate::classifier::function_classifier::classify_app_function;
@@ -619,15 +619,51 @@ pub fn converge_volume_tree(
             }
         }
 
-        // 若父节点已被某个软件锚点或晋升应用认领，子节点直接继承（除非子节点被更深锚点截胡）
+        // 若父节点已被某个软件锚点或晋升应用认领，子节点继承归属；
+        // 但当父角色为「用户数据/配置」而当前目录是标准可再生缓存/日志目录（如 DXCache/cache/ShaderCache/Logs）时，
+        // 自动将角色细化降级为「缓存与日志（低风险可再生）」，避免清理预览误拦。
         if parent_dec != unassigned && pool.decisions[parent_dec as usize].is_attributed() {
+            let parent_ref = &pool.decisions[parent_dec as usize];
+            if node.is_dir()
+                && let AttributionDecision::Attributed {
+                    app_id,
+                    app_name,
+                    function_category,
+                    role,
+                    confidence,
+                    source,
+                    evidence,
+                } = parent_ref
+                && matches!(role, AttributionRole::UserData | AttributionRole::Config)
+            {
+                let cur_name = tree.node_name(node_id);
+                let cur_name_low = cur_name.to_ascii_lowercase();
+                if is_regenerable_cache_dir_name(&cur_name_low) {
+                    let downgraded = AttributionDecision::Attributed {
+                        app_id: app_id.clone(),
+                        app_name: app_name.clone(),
+                        function_category: *function_category,
+                        role: AttributionRole::CacheAndLogs,
+                        confidence: *confidence,
+                        source: *source,
+                        evidence: format!(
+                            "{evidence}（子目录「{cur_name}」自动识别为可再生缓存/日志）"
+                        ),
+                    };
+                    node_decisions[idx] = pool.intern(downgraded);
+                    anchor_depth[idx] = parent_anchor_depth;
+                    continue;
+                }
+            }
             node_decisions[idx] = parent_dec;
             anchor_depth[idx] = parent_anchor_depth;
             continue;
         }
 
         // === 第 2 步：跨目录别名与令牌关联（AppData/ProgramData/用户点目录等数据原子） ===
+        // 多应用厂商容器目录（如 AppData\Local\Microsoft / ProgramData\NVIDIA Corporation）保持中立，交由内部子项独立归属
         if node.is_dir()
+            && boundaries.kind_of(node_id) != Some(DirectoryBoundaryKind::MultiAppContainer)
             && let Some(ref norm) = norm_path_opt
             && is_app_data_or_config_path(norm)
         {
@@ -750,6 +786,15 @@ pub fn converge_volume_tree(
                     category: NonAppCategory::TempAndCache,
                     confidence: 88,
                     reason: "目录结构指纹识别为软件缓存或本地临时数据库".to_string(),
+                    associated_app: None,
+                });
+            } else if boundaries.kind_of(node_id)
+                == Some(DirectoryBoundaryKind::MultiAppContainer)
+            {
+                node_decisions[idx] = pool.intern(AttributionDecision::NonApp {
+                    category: NonAppCategory::Uncategorized,
+                    confidence: 70,
+                    reason: "多应用共享容器目录，交由内部各子应用分别归属（不可整体当作孤立残留清理）".to_string(),
                     associated_app: None,
                 });
             } else if norm_path_opt
@@ -910,10 +955,15 @@ fn path_depth_u16(norm: &str) -> u16 {
 }
 
 fn infer_role_from_path(norm: &str) -> AttributionRole {
+    // 优先识别路径尾部或中间的明确可再生缓存/日志目录段
+    if norm
+        .split('\\')
+        .any(|seg| !seg.is_empty() && is_regenerable_cache_dir_name(seg))
+    {
+        return AttributionRole::CacheAndLogs;
+    }
     if norm.contains(r"\appdata\roaming\") || norm.contains(r"\.") {
         AttributionRole::Config
-    } else if norm.contains(r"\cache") || norm.contains(r"\temp\") || norm.contains(r"\logs\") {
-        AttributionRole::CacheAndLogs
     } else if norm.contains(r"\appdata\") || norm.contains(r"\programdata\") {
         AttributionRole::UserData
     } else if norm.contains(r"\start menu\") {
