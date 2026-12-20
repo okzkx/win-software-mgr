@@ -652,6 +652,9 @@ pub struct ScanReport {
     /// 保留权威锚点库与后缀打开方式表，用于规则变更后零读盘原地重算
     #[serde(skip)]
     pub authority_anchors: crate::scanner::anchors::AuthorityAnchorSet,
+    /// 步骤 7 专项空间体检预计算摘要（零磁盘 IO 缓存，供桌面端总览与目录树 O(1) 渲染复用）
+    #[serde(skip)]
+    pub bloat_summary: crate::classifier::bloat::BloatDiagnosticReport,
 }
 
 impl ScanReport {

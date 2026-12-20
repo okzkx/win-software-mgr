@@ -13,7 +13,9 @@ use crate::mcp::session::McpSession;
 use crate::mcp::tools_catalog::{catalog_tool_definitions, dispatch_catalog_tool};
 use crate::mcp::tools_cleanup::{cleanup_tool_definitions, dispatch_cleanup_tool};
 use crate::mcp::tools_organize::{dispatch_organize_tool, organize_tool_definitions};
-use crate::mcp::tools_readonly::{dispatch_readonly_tool, readonly_tool_definitions};
+use crate::mcp::tools_readonly::{
+    dispatch_readonly_tool_with_progress, readonly_tool_definitions,
+};
 
 /// MCP 服务器实例（持有会话状态与工具路由，可绑定真实 stdio 或内存缓冲进行测试）
 pub struct McpServer {
@@ -64,7 +66,7 @@ impl McpServer {
             if trimmed.is_empty() {
                 continue;
             }
-            if let Some(resp) = self.handle_raw_line(trimmed) {
+            if let Some(resp) = self.handle_raw_line_with_writer(trimmed, &mut writer) {
                 let encoded = serde_json::to_string(&resp).unwrap_or_else(|e| {
                     eprintln!("[WinAtlas MCP] 序列化响应失败: {e}");
                     r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"内部响应序列化失败"}}"#
@@ -79,6 +81,16 @@ impl McpServer {
 
     /// 处理单行原始 JSON-RPC 报文；通知消息返回 `None`，请求消息返回 `Some(JsonRpcResponse)`
     pub fn handle_raw_line(&mut self, line: &str) -> Option<JsonRpcResponse> {
+        let mut sink = std::io::sink();
+        self.handle_raw_line_with_writer(line, &mut sink)
+    }
+
+    /// 带实时进度通知写出通道的单行 JSON-RPC 报文处理器
+    pub fn handle_raw_line_with_writer<W: Write>(
+        &mut self,
+        line: &str,
+        writer: &mut W,
+    ) -> Option<JsonRpcResponse> {
         let req: JsonRpcRequest = match serde_json::from_str(line) {
             Ok(r) => r,
             Err(err) => {
@@ -107,7 +119,7 @@ impl McpServer {
             return None;
         };
 
-        Some(self.handle_request(id, &req.method, req.params))
+        Some(self.handle_request(id, &req.method, req.params, writer))
     }
 
     fn handle_notification(&mut self, method: &str, _params: Option<&Value>) {
@@ -117,7 +129,13 @@ impl McpServer {
         }
     }
 
-    fn handle_request(&mut self, id: Value, method: &str, params: Option<Value>) -> JsonRpcResponse {
+    fn handle_request<W: Write>(
+        &mut self,
+        id: Value,
+        method: &str,
+        params: Option<Value>,
+        writer: &mut W,
+    ) -> JsonRpcResponse {
         match method {
             "initialize" => self.handle_initialize(id, params),
             "ping" => JsonRpcResponse::ok(id, json!({})),
@@ -125,7 +143,7 @@ impl McpServer {
                 let tools = self.list_tools();
                 JsonRpcResponse::ok(id, json!({ "tools": tools }))
             }
-            "tools/call" => self.handle_tools_call(id, params),
+            "tools/call" => self.handle_tools_call(id, params, writer),
             "resources/list" => JsonRpcResponse::ok(id, resources_prompts::list_resources()),
             "resources/read" => self.handle_resources_read(id, params),
             "prompts/list" => JsonRpcResponse::ok(id, resources_prompts::list_prompts()),
@@ -172,7 +190,12 @@ impl McpServer {
         )
     }
 
-    fn handle_tools_call(&mut self, id: Value, params: Option<Value>) -> JsonRpcResponse {
+    fn handle_tools_call<W: Write>(
+        &mut self,
+        id: Value,
+        params: Option<Value>,
+        writer: &mut W,
+    ) -> JsonRpcResponse {
         let Some(params_obj) = params.as_ref().and_then(Value::as_object) else {
             return JsonRpcResponse::err(
                 id,
@@ -202,7 +225,32 @@ impl McpServer {
             );
         }
 
-        match self.dispatch_tool(name, &args) {
+        let progress_token = params_obj
+            .get("_meta")
+            .and_then(|m| m.get("progressToken"))
+            .cloned()
+            .filter(|v| !v.is_null());
+
+        let mut on_progress = |progress: u64, total: u64, message: String| {
+            if let Some(ref token) = progress_token {
+                let notif = json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/progress",
+                    "params": {
+                        "progressToken": token,
+                        "progress": progress,
+                        "total": total,
+                        "message": message
+                    }
+                });
+                if let Ok(encoded) = serde_json::to_string(&notif) {
+                    let _ = writeln!(writer, "{encoded}");
+                    let _ = writer.flush();
+                }
+            }
+        };
+
+        match self.dispatch_tool(name, &args, &mut on_progress) {
             Some(result) => JsonRpcResponse::ok(id, result.to_mcp_value()),
             None => JsonRpcResponse::err(
                 id,
@@ -252,8 +300,15 @@ impl McpServer {
         }
     }
 
-    fn dispatch_tool(&mut self, name: &str, args: &Value) -> Option<ToolCallResult> {
-        if let Some(res) = dispatch_readonly_tool(&mut self.session, name, args) {
+    fn dispatch_tool(
+        &mut self,
+        name: &str,
+        args: &Value,
+        on_progress: &mut dyn FnMut(u64, u64, String),
+    ) -> Option<ToolCallResult> {
+        if let Some(res) =
+            dispatch_readonly_tool_with_progress(&mut self.session, name, args, on_progress)
+        {
             return Some(res);
         }
         if let Some(res) = dispatch_catalog_tool(&mut self.session, name, args) {

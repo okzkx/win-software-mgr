@@ -724,6 +724,7 @@ fn describe_path_owner(report: &ScanReport, path: &str) -> Option<String> {
                     format!("非应用 · {}", category.label())
                 }
                 AttributionDecision::AccessDenied { .. } => "系统无权限保护区".to_string(),
+                AttributionDecision::RecycleBin { .. } => "系统回收站".to_string(),
             });
         }
     }

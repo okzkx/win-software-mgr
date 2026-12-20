@@ -147,14 +147,28 @@ impl ToolCallResult {
         }
     }
 
-    /// 序列化为符合 MCP `tools/call` 规范的结果对象
+    /// 序列化为符合 MCP `tools/call` 规范的结果对象（7.3.4 去重瘦身：默认 `content[0].text` 仅放简洁中文摘要，完整结构化数据仅存 `structuredContent`，削减约 45%～55% 报文体积；若兼容旧客户端可设环境变量 `WINATLAS_MCP_DUPLICATE_TEXT_JSON=1`）
     pub fn to_mcp_value(&self) -> Value {
-        let json_pretty =
-            serde_json::to_string_pretty(&self.structured_data).unwrap_or_else(|_| "{}".into());
-        let text = if self.summary_text.is_empty() {
-            json_pretty
+        let duplicate_json_in_text = std::env::var("WINATLAS_MCP_DUPLICATE_TEXT_JSON")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        self.to_mcp_value_with_mode(duplicate_json_in_text)
+    }
+
+    /// 按显式模式序列化 MCP 返回体（供兼容旧客户端与体积瘦身单测复用）
+    pub fn to_mcp_value_with_mode(&self, duplicate_json_in_text: bool) -> Value {
+        let text = if duplicate_json_in_text {
+            let json_compact =
+                serde_json::to_string(&self.structured_data).unwrap_or_else(|_| "{}".into());
+            if self.summary_text.is_empty() {
+                json_compact
+            } else {
+                format!("{}\n\n```json\n{}\n```", self.summary_text, json_compact)
+            }
+        } else if !self.summary_text.is_empty() {
+            self.summary_text.clone()
         } else {
-            format!("{}\n\n```json\n{}\n```", self.summary_text, json_pretty)
+            serde_json::to_string(&self.structured_data).unwrap_or_else(|_| "{}".into())
         };
         json!({
             "content": [

@@ -1020,4 +1020,208 @@ mod tests {
         );
         assert_eq!(reparsed["mcpServers"]["winatlas"]["args"], json!(["--mcp"]));
     }
+
+    #[test]
+    fn step7_3_unified_overview_cleanup_dedup_search_bloat_and_slim_payload() {
+        use crate::classifier::convergence::converge_volume_tree;
+        use crate::fs_tree::{FsTree, node_flags};
+        use crate::mcp::protocol::ToolCallResult;
+        use crate::model::{AppRecord, FunctionCategory, InstallSource, UserRules};
+        use crate::scanner::anchors::AuthorityAnchorSet;
+        use crate::scanner::{populate_identity_tokens, recompute_report};
+
+        let now = chrono::Utc::now().timestamp();
+        let old_ts = now - 60 * 86_400;
+
+        // 构造模拟 C:\ 树：200 个小 cache_file 排在前面，大体积 NVIDIA\DXCache 与 Unity\cache 排在后面
+        let mut tree = FsTree::new(r"C:\", now);
+        let root = tree.root_id().unwrap();
+
+        let spam = tree.add_child(root, "TinyCacheSpam", 0, now, node_flags::IS_DIR);
+        for i in 0..200 {
+            tree.add_child(spam, &format!("cache_item_{i:03}.tmp"), 1024, now, 0);
+        }
+
+        let users = tree.add_child(root, "Users", 0, now, node_flags::IS_DIR);
+        let demo = tree.add_child(users, "demo", 0, now, node_flags::IS_DIR);
+        let appdata = tree.add_child(demo, "AppData", 0, now, node_flags::IS_DIR);
+        let local = tree.add_child(appdata, "Local", 0, now, node_flags::IS_DIR);
+
+        let nv = tree.add_child(local, "NVIDIA", 0, now, node_flags::IS_DIR);
+        let dxcache = tree.add_child(nv, "DXCache", 0, now, node_flags::IS_DIR);
+        tree.add_child(dxcache, "big_shader.bin", 600 * 1024 * 1024, now, 0);
+
+        let unity = tree.add_child(local, "Unity", 0, now, node_flags::IS_DIR);
+        let ucache = tree.add_child(unity, "cache", 0, now, node_flags::IS_DIR);
+        tree.add_child(ucache, "big_pkg.bin", 550 * 1024 * 1024, now, 0);
+
+        // Unity 沉睡项目 Library/
+        let ws = tree.add_child(root, "Workspace", 0, old_ts, node_flags::IS_DIR);
+        let uproj = tree.add_child(ws, "DormantGame", 0, old_ts, node_flags::IS_DIR);
+        tree.add_child(uproj, "Assets", 0, old_ts, node_flags::IS_DIR);
+        tree.add_child(uproj, "ProjectSettings", 0, old_ts, node_flags::IS_DIR);
+        let ulib = tree.add_child(uproj, "Library", 0, old_ts, node_flags::IS_DIR);
+        tree.add_child(ulib, "shader_db.bin", 120 * 1024 * 1024, old_ts, 0);
+
+        // 回收站独立账本
+        let rb = tree.add_child(root, "$Recycle.Bin", 0, now, node_flags::IS_DIR);
+        let sid = tree.add_child(rb, "S-1-5-21", 0, now, node_flags::IS_DIR);
+        tree.add_child(sid, "$R999.iso", 200 * 1024 * 1024, now, 0);
+
+        tree.recompute_aggregates();
+
+        let mut nv_app = AppRecord {
+            id: "nvidia-driver".to_string(),
+            name: "NVIDIA Graphics Driver".to_string(),
+            version: None,
+            publisher: Some("NVIDIA Corporation".to_string()),
+            install_source: InstallSource::RegistrySystem,
+            function_category: FunctionCategory::SecurityAndDrivers,
+            function_overridden: false,
+            function_reason: String::new(),
+            install_location: Some(r"C:\Program Files\NVIDIA Corporation\Display".to_string()),
+            executable_path: None,
+            uninstall_command: None,
+            install_date: None,
+            estimated_registry_bytes: None,
+            attributed_bytes: 0,
+            attributed_file_count: 0,
+            attributed_unit_ids: Vec::new(),
+            role_bytes: Default::default(),
+            shortcuts: Vec::new(),
+            identity_tokens: Vec::new(),
+            git_info: None,
+        };
+        populate_identity_tokens(&mut nv_app);
+
+        let mut unity_app = AppRecord {
+            id: "unity6".to_string(),
+            name: "Unity 6000.1.0f1".to_string(),
+            version: None,
+            publisher: Some("Unity Technologies".to_string()),
+            install_source: InstallSource::RegistrySystem,
+            function_category: FunctionCategory::CreativeAndDesign,
+            function_overridden: false,
+            function_reason: String::new(),
+            install_location: Some(r"C:\Program Files\Unity\Hub\Editor\6000.1.0f1".to_string()),
+            executable_path: None,
+            uninstall_command: None,
+            install_date: None,
+            estimated_registry_bytes: None,
+            attributed_bytes: 0,
+            attributed_file_count: 0,
+            attributed_unit_ids: Vec::new(),
+            role_bytes: Default::default(),
+            shortcuts: Vec::new(),
+            identity_tokens: Vec::new(),
+            git_info: None,
+        };
+        populate_identity_tokens(&mut unity_app);
+
+        let mut apps = vec![nv_app, unity_app];
+        let graph = converge_volume_tree(
+            tree,
+            &mut apps,
+            &AuthorityAnchorSet::default(),
+            &UserRules::default(),
+        );
+        let expected_vol_bytes = graph.conservation.scanned_total_bytes;
+
+        let mut report = recompute_report(apps, vec![], &[], &UserRules::default(), vec![], 5);
+        report.volume_conservations.push(graph.conservation.clone());
+        report.volume_graphs.push(graph);
+
+        let tmp = TempDir::new().unwrap();
+        let mut server = McpServer::new(
+            McpSession::new_with_dirs(tmp.path().join("cat"), tmp.path().join("cache"))
+                .with_report(report),
+        );
+
+        // 1. 全盘总览与 volume_conservations 精确字节一致
+        let ov = call_tool(&mut server, "winatlas_space_overview", json!({ "top_n": 5 }));
+        assert_eq!(ov["isError"], false);
+        assert_eq!(ov["structuredContent"]["scope_mode"], "full_volume");
+        assert_eq!(ov["structuredContent"]["total_bytes"], expected_vol_bytes);
+        assert_eq!(
+            ov["structuredContent"]["total_recycle_bin_bytes"],
+            200 * 1024 * 1024
+        );
+
+        // 2. 清理候选纳入应用缓存（DXCache/Unity cache）、零 Forbidden、无父子双计
+        let cands = call_tool(
+            &mut server,
+            "winatlas_find_cleanup_candidates",
+            json!({ "drive": "C:", "risk_level": "low_regenerable", "min_size_mb": 100 }),
+        );
+        assert_eq!(cands["isError"], false);
+        let items = cands["structuredContent"]["items"].as_array().unwrap();
+        assert!(
+            items.iter().any(|i| i["path"].as_str().unwrap().ends_with("DXCache")),
+            "应包含 NVIDIA\\DXCache 应用缓存: {items:?}"
+        );
+        assert!(
+            items.iter().any(|i| i["path"].as_str().unwrap().ends_with(r"Unity\cache")),
+            "应包含 Unity\\cache 应用缓存: {items:?}"
+        );
+        assert!(
+            items.iter().all(|i| i["risk_level"] != "forbidden"),
+            "清理候选不得包含 Forbidden 禁区"
+        );
+
+        // 3. 搜索先过滤后截断：即使前面有 200 个小 cache_item，搜 cache + only_dirs + min_size_mb=500 必须全部命中
+        let search_dirs = call_tool(
+            &mut server,
+            "winatlas_search_files",
+            json!({ "query": "cache", "only_dirs": true, "min_size_mb": 500, "limit": 10 }),
+        );
+        assert_eq!(search_dirs["isError"], false);
+        let s_items = search_dirs["structuredContent"]["items"].as_array().unwrap();
+        assert_eq!(s_items.len(), 2, "应准确命中 DXCache 与 Unity\\cache 两个 >=500MB 目录");
+
+        // 4. 空关键词直出全盘 Top 最大单文件排行
+        let top_files = call_tool(
+            &mut server,
+            "winatlas_search_files",
+            json!({ "drive": "C:\\", "only_files": true, "limit": 3 }),
+        );
+        assert_eq!(top_files["isError"], false);
+        let t_items = top_files["structuredContent"]["items"].as_array().unwrap();
+        assert_eq!(t_items[0]["name"], "big_shader.bin");
+        assert_eq!(t_items[1]["name"], "big_pkg.bin");
+
+        // 5. 专项只读工具 winatlas_find_dev_and_duplicate_bloat
+        let bloat = call_tool(
+            &mut server,
+            "winatlas_find_dev_and_duplicate_bloat",
+            json!({ "dev_cache_min_mb": 50, "include_duplicates": false }),
+        );
+        assert_eq!(bloat["isError"], false);
+        assert_eq!(bloat["structuredContent"]["dev_caches"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            bloat["structuredContent"]["summary_totals"]["recycle_bin_total_bytes"],
+            200 * 1024 * 1024
+        );
+
+        // 6. 响应去重瘦身校验：默认响应体积相对旧版双份 JSON 降幅 >= 40%
+        let sample_payload = json!({
+            "items": (0..40).map(|i| json!({
+                "path": format!(r"D:\Workspace\Project{i}\target\debug\deps\artifact_{i}.rlib"),
+                "size_bytes": 104_857_600u64,
+                "owner_label": "非应用 · 临时与缓存文件",
+                "reason": "开发构建中间缓存，可随时一键重建"
+            })).collect::<Vec<_>>()
+        });
+        let res = ToolCallResult::success("共检索到 40 条开发构建缓存记录。", sample_payload);
+        let legacy_len = serde_json::to_string(&res.to_mcp_value_with_mode(true))
+            .unwrap()
+            .len();
+        let slim_len = serde_json::to_string(&res.to_mcp_value_with_mode(false))
+            .unwrap()
+            .len();
+        let reduction_pct = (legacy_len - slim_len) as f64 / legacy_len as f64 * 100.0;
+        assert!(
+            reduction_pct >= 40.0,
+            "响应去重瘦身降幅应 >= 40%，实际：{reduction_pct:.1}% (legacy={legacy_len}, slim={slim_len})"
+        );
+    }
 }

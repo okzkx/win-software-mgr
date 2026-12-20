@@ -134,6 +134,7 @@ pub fn render_disk_tree_pane(
     let total_scanned = cons.scanned_total_bytes.max(1);
     let attr_pct = (cons.attributed_bytes as f64 / total_scanned as f64) * 100.0;
     let non_app_pct = (cons.non_app_bytes as f64 / total_scanned as f64) * 100.0;
+    let rb_pct = (cons.recycle_bin_bytes as f64 / total_scanned as f64) * 100.0;
 
     // 顶部盘符切换条 + 守恒核对信息
     let volume_tabs = volume_graphs.iter().enumerate().map(|(i, vg)| {
@@ -240,6 +241,11 @@ pub fn render_disk_tree_pane(
                     "非应用文件 {:.1}% ({})",
                     non_app_pct,
                     format_bytes(cons.non_app_bytes)
+                ))
+                .child(format!(
+                    "系统回收站 {:.1}% ({})",
+                    rb_pct,
+                    format_bytes(cons.recycle_bin_bytes)
                 ))
                 .child(format!(
                     "无权限目录 {} 处 · 硬链接省 {} · 反向晋升 {} 便携应用",
@@ -397,6 +403,9 @@ fn render_tree_row(
         }
         Some(AttributionDecision::AccessDenied { .. }) => {
             ("无权限系统保护区".to_string(), 0x78716C, None)
+        }
+        Some(AttributionDecision::RecycleBin { .. }) => {
+            ("系统回收站".to_string(), 0xD97706, None)
         }
         None => ("未判定".to_string(), 0x78716C, None),
     };
@@ -588,6 +597,7 @@ fn render_search_hit_row(
             None => (category.label().to_string(), category.accent_hex()),
         },
         Some(AttributionDecision::AccessDenied { .. }) => ("无权限保护区".to_string(), 0x78716C),
+        Some(AttributionDecision::RecycleBin { .. }) => ("系统回收站".to_string(), 0xD97706),
         None => ("未判定".to_string(), 0x78716C),
     };
 

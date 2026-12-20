@@ -123,6 +123,44 @@ pub fn slugify_id(raw: &str) -> String {
     }
 }
 
+/// ASCII 词边界匹配：避免 `"unity"` 误命中 `"Visual Studio Community"` 或 `"edge"` 误命中 `"knowledge"`。
+/// - 非 ASCII 关键词（如中文名）保持普通包含匹配；
+/// - ASCII 关键词要求左侧不紧邻字母/数字；右侧不紧邻英文字母（3 字符以内短词还要求右侧不紧邻数字）。
+pub fn contains_ascii_word_boundary(haystack: &str, keyword: &str) -> bool {
+    let kw = keyword.to_ascii_lowercase();
+    if kw.is_empty() {
+        return false;
+    }
+    let hay = haystack.to_ascii_lowercase();
+    if !kw.is_ascii() {
+        return hay.contains(&kw);
+    }
+    let bytes = hay.as_bytes();
+    let kw_bytes = kw.as_bytes();
+    let require_left = kw_bytes[0].is_ascii_alphanumeric();
+    let last_is_alpha = kw_bytes[kw_bytes.len() - 1].is_ascii_alphabetic();
+    let short_word = kw_bytes.len() <= 3;
+
+    let mut start = 0usize;
+    while let Some(pos) = hay[start..].find(&kw) {
+        let abs = start + pos;
+        let left_ok = !require_left || abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let right_idx = abs + kw_bytes.len();
+        let right_ok = if !last_is_alpha || right_idx >= bytes.len() {
+            true
+        } else if short_word {
+            !bytes[right_idx].is_ascii_alphanumeric()
+        } else {
+            !bytes[right_idx].is_ascii_alphabetic()
+        };
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
 /// 截断过长路径以在窄列优雅显示
 pub fn truncate_middle(text: &str, max_chars: usize) -> String {
     let chars: Vec<char> = text.chars().collect();

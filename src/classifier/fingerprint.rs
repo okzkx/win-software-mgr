@@ -168,7 +168,16 @@ pub fn detect_directory_fingerprint(tree: &FsTree, dir_id: NodeId) -> Option<Str
         }
     }
 
-    // 按结构区分度从高到低依次判定
+    // 按结构区分度从高到低依次判定：代码仓库/开发工程优先于可执行应用指纹，防止源码仓库被误判为便携应用
+    if has_dot_git {
+        return Some(StructureFingerprint::GitRepository);
+    }
+    if has_pyvenv_cfg || (has_scripts_python && has_lib_site_packages) {
+        return Some(StructureFingerprint::PythonVenv);
+    }
+    if has_package_json && has_node_lock_or_modules {
+        return Some(StructureFingerprint::NodeProject);
+    }
     if has_resources_asar || (has_exe && has_electron_core >= 2) {
         return Some(StructureFingerprint::ElectronApp);
     }
@@ -180,15 +189,6 @@ pub fn detect_directory_fingerprint(tree: &FsTree, dir_id: NodeId) -> Option<Str
         || (has_uproject && has_content_paks)
     {
         return Some(StructureFingerprint::UnrealEngineApp);
-    }
-    if has_dot_git {
-        return Some(StructureFingerprint::GitRepository);
-    }
-    if has_pyvenv_cfg || (has_scripts_python && has_lib_site_packages) {
-        return Some(StructureFingerprint::PythonVenv);
-    }
-    if has_package_json && has_node_lock_or_modules {
-        return Some(StructureFingerprint::NodeProject);
     }
     if (has_jre_dir && (has_jar || has_lib_jar)) || (has_exe && has_lib_jar) {
         return Some(StructureFingerprint::JvmApp);
