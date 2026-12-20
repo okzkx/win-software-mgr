@@ -1761,6 +1761,10 @@ fn serialize_decision(dec: Option<&AttributionDecision>) -> Value {
             "kind": "access_denied",
             "reason": reason
         }),
+        Some(AttributionDecision::RecycleBin { reason }) => json!({
+            "kind": "recycle_bin",
+            "reason": reason
+        }),
         None => json!({
             "kind": "unknown"
         }),

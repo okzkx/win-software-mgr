@@ -398,6 +398,9 @@ fn render_tree_row(
         Some(AttributionDecision::AccessDenied { .. }) => {
             ("无权限系统保护区".to_string(), 0x78716C, None)
         }
+        Some(AttributionDecision::RecycleBin { .. }) => {
+            ("系统回收站".to_string(), 0xD97706, None)
+        }
         None => ("未判定".to_string(), 0x78716C, None),
     };
 
@@ -588,6 +591,7 @@ fn render_search_hit_row(
             None => (category.label().to_string(), category.accent_hex()),
         },
         Some(AttributionDecision::AccessDenied { .. }) => ("无权限保护区".to_string(), 0x78716C),
+        Some(AttributionDecision::RecycleBin { .. }) => ("系统回收站".to_string(), 0xD97706),
         None => ("未判定".to_string(), 0x78716C),
     };
 

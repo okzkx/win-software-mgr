@@ -15,6 +15,7 @@ use crate::classifier::boundary::{
     DirectoryBoundaryKind, is_app_data_vendor_container, is_regenerable_cache_dir_name,
 };
 use crate::classifier::convergence::AttributionDecision;
+use crate::classifier::non_app::VIRTUAL_DISK_EXTENSIONS;
 use crate::format::normalize_path_key;
 use crate::model::{AttributionRole, FileOwnership, NonAppCategory, ScanReport};
 
@@ -102,6 +103,28 @@ pub fn assess_cleanup_risk(
             reason: "该目录为多应用共享容器（如 Microsoft/Programs/Packages/Tencent），内部包含多个独立软件数据，默认拦截整体清理"
                 .to_string(),
             review_hint: "请展开浏览其内部具体子目录或缓存目录，切勿整体清理容器".to_string(),
+            allowed_by_default: false,
+        };
+    }
+
+    // 1C. 虚拟磁盘镜像高风险保护（.vhd/.vhdx/.vmdk/.qcow2/.vdi，严防误删 WSL2/Docker/虚拟机数据卷）
+    let ext_low = path_obj
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if VIRTUAL_DISK_EXTENSIONS.contains(&ext_low.as_str()) {
+        return CleanupRiskAssessment {
+            path: trimmed.to_string(),
+            risk_level: CleanupRiskLevel::HighProtected,
+            risk_label: CleanupRiskLevel::HighProtected.label().to_string(),
+            code: "VIRTUAL_DISK_IMAGE_PROTECTED".to_string(),
+            owner_label: format!("虚拟磁盘镜像（.{ext_low}）"),
+            reason: format!(
+                "虚拟磁盘镜像（.{ext_low}）通常包含 WSL2 Linux 子系统、Docker 容器卷或虚拟机全部数据，默认高风险保护拦截"
+            ),
+            review_hint: "如需缩容 WSL2/Docker 请使用官方命令；仅在确认虚拟机已废弃时才可显式放行"
+                .to_string(),
             allowed_by_default: false,
         };
     }
@@ -210,6 +233,16 @@ fn assess_from_decision(path: &str, dec: &AttributionDecision) -> CleanupRiskAss
             owner_label: "系统无权限保护区".to_string(),
             reason: format!("属于系统无权限保护区（{reason}），禁止清理"),
             review_hint: "受操作系统保护，不可清理".to_string(),
+            allowed_by_default: false,
+        },
+        AttributionDecision::RecycleBin { reason } => CleanupRiskAssessment {
+            path: path.to_string(),
+            risk_level: CleanupRiskLevel::Forbidden,
+            risk_label: CleanupRiskLevel::Forbidden.label().to_string(),
+            code: "RECYCLE_BIN_SYSTEM_MANAGED".to_string(),
+            owner_label: "系统回收站".to_string(),
+            reason: format!("位于系统回收站内（{reason}），禁止通过清理工具直接操作"),
+            review_hint: "请前往 Windows 回收站人工核对并手动清空".to_string(),
             allowed_by_default: false,
         },
     }

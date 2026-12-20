@@ -4,10 +4,14 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::catalog::KNOWN_APP_DATA_ALIASES;
-use crate::format::{normalize_path_key, normalize_path_ref, slugify_id, tokenize_identifier};
+use crate::format::{
+    contains_ascii_word_boundary, normalize_path_key, normalize_path_ref, slugify_id,
+    tokenize_identifier,
+};
 use crate::model::{
     AppRecord, AttributionRole, AttributionSource, FileOwnership, FileUnit, ScanRootKind, UserRules,
 };
+use crate::scanner::anchors::is_forbidden_system_anchor_path;
 use crate::scanner::portable_git::looks_like_installer_filename;
 use crate::scanner::shortcut_pe::ResolvedShortcut;
 
@@ -198,7 +202,7 @@ fn match_direct_install_path<'a>(
     for app in apps {
         if let Some(loc) = &app.install_location {
             let loc_key = normalize_path_key(loc);
-            if loc_key.len() <= 3 {
+            if is_forbidden_system_anchor_path(&loc_key) {
                 continue;
             }
             if unit_key == loc_key {
@@ -246,15 +250,10 @@ fn is_broad_system_root(path_key: &str) -> bool {
 
 fn find_app_by_keywords<'a>(apps: &'a [AppRecord], keywords: &[&str]) -> Option<&'a AppRecord> {
     apps.iter().find(|app| {
-        let name_lower = app.name.to_ascii_lowercase();
-        let pub_lower = app
-            .publisher
-            .as_deref()
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let pub_str = app.publisher.as_deref().unwrap_or("");
         keywords.iter().any(|kw| {
-            let kw_low = kw.to_ascii_lowercase();
-            name_lower.contains(&kw_low) || pub_lower.contains(&kw_low)
+            contains_ascii_word_boundary(&app.name, kw)
+                || contains_ascii_word_boundary(pub_str, kw)
         })
     })
 }

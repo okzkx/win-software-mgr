@@ -12,13 +12,16 @@ use crate::classifier::boundary::{
 };
 use crate::classifier::fingerprint::StructureFingerprint;
 use crate::classifier::function_classifier::classify_app_function;
-use crate::format::{normalize_path_key, slugify_id};
+use crate::classifier::non_app::VIRTUAL_DISK_EXTENSIONS;
+use crate::format::{contains_ascii_word_boundary, normalize_path_key, slugify_id};
 use crate::fs_tree::{FsTree, NO_NODE, NodeId, VolumeAccountingSummary, compute_volume_accounting};
 use crate::model::{
     AppRecord, AttributionRole, AttributionSource, FunctionCategory, InstallSource, NonAppCategory,
     UserRules,
 };
-use crate::scanner::anchors::{AuthorityAnchorSet, AuthorityAnchorSource};
+use crate::scanner::anchors::{
+    AuthorityAnchorSet, AuthorityAnchorSource, is_forbidden_system_anchor_path,
+};
 use crate::scanner::authenticode::extract_software_dna_batch;
 use crate::scanner::portable_git::looks_like_installer_filename;
 
@@ -49,11 +52,19 @@ pub enum AttributionDecision {
     AccessDenied {
         reason: String,
     },
+    /// Windows 系统回收站（`$Recycle.Bin`）独立状态：不污染应用归属，也不混入普通清理候选
+    RecycleBin {
+        reason: String,
+    },
 }
 
 impl AttributionDecision {
     pub fn is_attributed(&self) -> bool {
         matches!(self, Self::Attributed { .. })
+    }
+
+    pub fn is_recycle_bin(&self) -> bool {
+        matches!(self, Self::RecycleBin { .. })
     }
 
     pub fn app_id(&self) -> Option<&str> {
@@ -68,6 +79,7 @@ impl AttributionDecision {
             Self::Attributed { app_name, .. } => app_name.as_str(),
             Self::NonApp { category, .. } => category.label(),
             Self::AccessDenied { .. } => "系统无权限保护区",
+            Self::RecycleBin { .. } => "系统回收站",
         }
     }
 
@@ -78,11 +90,12 @@ impl AttributionDecision {
             } => function_category.accent_hex(),
             Self::NonApp { category, .. } => category.accent_hex(),
             Self::AccessDenied { .. } => 0x78716C,
+            Self::RecycleBin { .. } => 0xD97706,
         }
     }
 }
 
-/// 卷级字节守恒校验摘要（验证 应用归属 + 非应用分类 + 无权限区 == 扫描总量，误差严格为 0 B）
+/// 卷级字节守恒校验摘要（验证 应用归属 + 非应用分类 + 无权限区 + 系统回收站 == 扫描总量，误差严格为 0 B）
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VolumeConservationSummary {
     pub root_path: String,
@@ -90,6 +103,8 @@ pub struct VolumeConservationSummary {
     pub attributed_bytes: u64,
     pub non_app_bytes: u64,
     pub access_denied_bytes: u64,
+    #[serde(default)]
+    pub recycle_bin_bytes: u64,
     pub conservation_error_bytes: i64,
     pub promoted_portable_apps: usize,
     pub total_decisions: usize,
@@ -205,6 +220,9 @@ impl VolumeAttributionGraph {
                 AttributionDecision::AccessDenied { reason } => {
                     chain.push(format!("归属结论：系统无权限保护区（{reason}）"));
                 }
+                AttributionDecision::RecycleBin { reason } => {
+                    chain.push(format!("归属结论：系统回收站（{reason}）"));
+                }
             }
         }
         chain
@@ -231,10 +249,18 @@ impl VolumeAttributionGraph {
             None
         };
 
+        let include_recycle = raw.contains("recycle") || raw.contains("回收站");
         let max_candidates = limit.saturating_mul(16).max(512);
         let mut hits: Vec<(u8, u64, NodeId)> = Vec::new();
         for idx in 1..self.tree.len() {
             let id = idx as NodeId;
+            if !include_recycle
+                && self
+                    .decision_of(id)
+                    .is_some_and(AttributionDecision::is_recycle_bin)
+            {
+                continue;
+            }
             let name_low = self.tree.node_name(id).to_ascii_lowercase();
 
             // 快速路径：单关键词且不含路径分隔符时，优先仅检查文件名，避免百万次字符串路径拼接
@@ -319,6 +345,7 @@ fn decision_matches_token(dec: &AttributionDecision, token: &str) -> bool {
                     .is_some_and(|a| a.to_ascii_lowercase().contains(token))
         }
         AttributionDecision::AccessDenied { .. } => "无权限".contains(token),
+        AttributionDecision::RecycleBin { .. } => "回收站".contains(token) || "recycle".contains(token),
     }
 }
 
@@ -392,6 +419,9 @@ pub fn search_all_volumes(
                 Some(AttributionDecision::AccessDenied { .. }) => {
                     ("系统无权限保护区".to_string(), 0x64748B, 100)
                 }
+                Some(AttributionDecision::RecycleBin { .. }) => {
+                    ("系统回收站".to_string(), 0xD97706, 100)
+                }
                 None => ("未归类".to_string(), 0x64748B, 0),
             };
             results.push((
@@ -444,7 +474,7 @@ pub fn converge_volume_tree(
     for (i, app) in apps.iter().enumerate() {
         if let Some(loc) = app.install_location.as_deref() {
             let key = normalize_path_key(loc);
-            if key.len() > 3 {
+            if !is_forbidden_system_anchor_path(&key) {
                 app_idx_by_install_dir.entry(key).or_insert(i);
             }
         }
@@ -463,10 +493,11 @@ pub fn converge_volume_tree(
     let mut promoted_paths: HashSet<String> = HashSet::new();
 
     // 预批量并发提取所有合法便携应用候选目录的主 exe 软件 DNA（去重 + 本地缓存，避免主循环串行 IO）
+    let root_norm_for_rel = normalize_path_key(&tree.root_path);
     let mut dna_requests: Vec<(String, PathBuf, i64, u64)> = Vec::new();
     for root_id in boundaries.single_app_roots() {
         let dir_norm = normalize_path_key(&tree.full_path(root_id));
-        if is_disallowed_portable_promotion_path(&dir_norm)
+        if is_disallowed_portable_promotion_path(&dir_norm, &root_norm_for_rel)
             || anchors.by_path.contains_key(&dir_norm)
             || app_idx_by_install_dir.contains_key(&dir_norm)
         {
@@ -509,6 +540,17 @@ pub fn converge_volume_tree(
         } else {
             unassigned
         };
+
+        // 各盘符 `$Recycle.Bin` 整体独立归入「系统回收站」状态，绝不参与应用归属、便携晋升或普通清理候选
+        if (parent_dec != unassigned && pool.decisions[parent_dec as usize].is_recycle_bin())
+            || (node.is_dir() && tree.node_name(node_id).eq_ignore_ascii_case("$recycle.bin"))
+        {
+            node_decisions[idx] = pool.intern(AttributionDecision::RecycleBin {
+                reason: "位于 Windows 系统回收站（$Recycle.Bin），如需释放空间请在系统回收站手动核对清空"
+                    .to_string(),
+            });
+            continue;
+        }
         let parent_user_depth = if parent_id != NO_NODE {
             user_override_depth[parent_id as usize]
         } else {
@@ -573,8 +615,10 @@ pub fn converge_volume_tree(
         }
 
         // === 第 1B 步：自上而下权威锚点 & 应用安装路径直连（更深层锚点自动覆写外层启动器锚点，防嵌套双计） ===
+        // 禁止任何软件安装锚点认领 C:\Windows、C:\Program Files 等系统根目录本身
         if node.is_dir()
             && let Some(ref norm) = norm_path_opt
+            && !is_forbidden_system_anchor_path(norm)
         {
             let cur_depth = path_depth_u16(norm);
             if let Some(anchor) = anchors.by_path.get(norm)
@@ -688,7 +732,7 @@ pub fn converge_volume_tree(
         if node.is_dir()
             && boundaries.kind_of(node_id) == Some(DirectoryBoundaryKind::SingleAppRoot)
             && let (Some(full_path), Some(norm)) = (full_path_opt.as_deref(), norm_path_opt.as_deref())
-            && !is_disallowed_portable_promotion_path(norm)
+            && !is_disallowed_portable_promotion_path(norm, &root_norm)
             && !promoted_paths.contains(norm)
         {
             promoted_paths.insert(norm.to_string());
@@ -766,7 +810,17 @@ pub fn converge_volume_tree(
 
         // === 第 4 步：非应用语义分类（个人作品保持独立，仅附加默认打开软件标注） ===
         if node.is_dir() {
-            if let Some(DirectoryBoundaryKind::PersonalSemanticCluster(cat)) =
+            if norm_path_opt
+                .as_deref()
+                .is_some_and(is_windows_system_core_dir)
+            {
+                node_decisions[idx] = pool.intern(AttributionDecision::NonApp {
+                    category: NonAppCategory::SystemAndRuntimes,
+                    confidence: 98,
+                    reason: "Windows 操作系统核心目录（禁止归属给第三方应用或直接清理）".to_string(),
+                    associated_app: None,
+                });
+            } else if let Some(DirectoryBoundaryKind::PersonalSemanticCluster(cat)) =
                 boundaries.kind_of(node_id)
             {
                 let reason = match boundaries.fingerprint_of(node_id) {
@@ -837,6 +891,7 @@ pub fn converge_volume_tree(
     let mut attributed_bytes = 0u64;
     let mut non_app_bytes = 0u64;
     let mut access_denied_bytes = 0u64;
+    let mut recycle_bin_bytes = 0u64;
 
     for (idx, node) in tree.nodes.iter().enumerate() {
         if node.is_dir() {
@@ -855,6 +910,9 @@ pub fn converge_volume_tree(
             Some(AttributionDecision::AccessDenied { .. }) => {
                 access_denied_bytes = access_denied_bytes.saturating_add(node.own_size);
             }
+            Some(AttributionDecision::RecycleBin { .. }) => {
+                recycle_bin_bytes = recycle_bin_bytes.saturating_add(node.own_size);
+            }
             None => {
                 non_app_bytes = non_app_bytes.saturating_add(node.own_size);
             }
@@ -863,7 +921,8 @@ pub fn converge_volume_tree(
 
     let summed = attributed_bytes
         .saturating_add(non_app_bytes)
-        .saturating_add(access_denied_bytes);
+        .saturating_add(access_denied_bytes)
+        .saturating_add(recycle_bin_bytes);
     let scanned_total_bytes = tree.stats.total_bytes;
     let conservation_error_bytes = summed as i64 - scanned_total_bytes as i64;
 
@@ -873,6 +932,7 @@ pub fn converge_volume_tree(
         attributed_bytes,
         non_app_bytes,
         access_denied_bytes,
+        recycle_bin_bytes,
         conservation_error_bytes,
         promoted_portable_apps,
         total_decisions: decisions.len(),
@@ -980,6 +1040,22 @@ fn is_app_data_or_config_path(norm: &str) -> bool {
         || norm.contains(r"\programdata\")
 }
 
+fn is_windows_system_core_dir(norm: &str) -> bool {
+    let Some(rest) = norm.get(3..) else {
+        return false;
+    };
+    rest == "windows"
+        || rest.starts_with(r"windows\")
+        || rest == "system volume information"
+        || rest.starts_with(r"system volume information\")
+        || rest == "recovery"
+        || rest.starts_with(r"recovery\")
+        || rest == "boot"
+        || rest.starts_with(r"boot\")
+        || rest == "efi"
+        || rest.starts_with(r"efi\")
+}
+
 fn match_known_alias_or_token(dir_name_low: &str, apps: &[AppRecord]) -> Option<usize> {
     if dir_name_low.len() < 3 {
         return None;
@@ -987,8 +1063,9 @@ fn match_known_alias_or_token(dir_name_low: &str, apps: &[AppRecord]) -> Option<
     for (alias, keywords, _) in KNOWN_APP_DATA_ALIASES {
         if dir_name_low == *alias
             && let Some(idx) = apps.iter().position(|app| {
-                let n = app.name.to_ascii_lowercase();
-                keywords.iter().any(|kw| n.contains(kw))
+                keywords
+                    .iter()
+                    .any(|kw| contains_ascii_word_boundary(&app.name, kw))
             })
         {
             return Some(idx);
@@ -1001,8 +1078,13 @@ fn match_known_alias_or_token(dir_name_low: &str, apps: &[AppRecord]) -> Option<
     })
 }
 
-fn is_disallowed_portable_promotion_path(norm: &str) -> bool {
-    let wrapped = format!(r"{norm}\");
+fn is_disallowed_portable_promotion_path(norm: &str, tree_root_norm: &str) -> bool {
+    let rel = if tree_root_norm.len() > 3 {
+        norm.strip_prefix(tree_root_norm).unwrap_or(norm)
+    } else {
+        norm
+    };
+    let wrapped = format!(r"{rel}\");
     wrapped.contains(r"\$recycle.bin\")
         || wrapped.contains(r"\windows\")
         || wrapped.contains(r"\appdata\")
@@ -1104,10 +1186,21 @@ fn classify_unclaimed_file_node(
         };
     }
 
+    if VIRTUAL_DISK_EXTENSIONS.contains(&ext.as_str()) {
+        return AttributionDecision::NonApp {
+            category: NonAppCategory::SystemAndRuntimes,
+            confidence: 95,
+            reason: format!(
+                "虚拟磁盘镜像（.{ext}），通常承载 WSL2、Docker 或虚拟机数据卷，受高风险保护"
+            ),
+            associated_app,
+        };
+    }
+
     if looks_like_installer_filename(name)
         || matches!(
             ext.as_str(),
-            "msi" | "msix" | "msixbundle" | "appx" | "iso" | "img" | "vhd" | "vhdx"
+            "msi" | "msix" | "msixbundle" | "appx" | "iso" | "img"
         )
     {
         return AttributionDecision::NonApp {
@@ -1216,6 +1309,7 @@ fn decision_dedup_key(dec: &AttributionDecision) -> String {
             associated_app.as_deref().unwrap_or("")
         ),
         AttributionDecision::AccessDenied { reason } => format!("D|{reason}"),
+        AttributionDecision::RecycleBin { reason } => format!("R|{reason}"),
     }
 }
 

@@ -1039,6 +1039,9 @@ fn render_tree_node_inspector(
         Some(AttributionDecision::AccessDenied { .. }) => {
             (0x78716C, "系统无权限保护区".to_string(), None)
         }
+        Some(AttributionDecision::RecycleBin { .. }) => {
+            (0xD97706, "系统回收站".to_string(), None)
+        }
         None => (0x78716C, "未判定".to_string(), None),
     };
 

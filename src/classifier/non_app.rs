@@ -26,9 +26,11 @@ const ARCHIVE_EXTENSIONS: &[&str] = &[
 ];
 
 const INSTALLER_OR_IMAGE_EXTENSIONS: &[&str] = &[
-    "msi", "msix", "msixbundle", "appx", "appxbundle", "msp", "iso", "img", "vhd", "vhdx", "wim",
-    "esd", "dmg",
+    "msi", "msix", "msixbundle", "appx", "appxbundle", "msp", "iso", "img", "wim", "esd", "dmg",
 ];
+
+/// 虚拟磁盘镜像扩展名（WSL2 / Docker / Hyper-V / VMware / QEMU 磁盘，绝不可当作可清理安装包）
+pub const VIRTUAL_DISK_EXTENSIONS: &[&str] = &["vhd", "vhdx", "vmdk", "qcow2", "vdi"];
 
 const CODE_EXTENSIONS: &[&str] = &[
     "rs", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "cs", "cpp", "cc", "cxx", "c", "h", "hpp",
@@ -161,6 +163,23 @@ fn classify_non_app_core(unit: &FileUnit, rules: &UserRules) -> FileOwnership {
             format!(
                 "位于 {} 的系统组件、字体或公共运行库文件",
                 unit.root_label
+            ),
+        );
+    }
+
+    // 5B. 虚拟磁盘镜像（WSL2 / Docker / 虚拟机数据卷，绝不归入可清理安装包）
+    if !unit.is_dir
+        && unit
+            .dominant_extension
+            .as_deref()
+            .is_some_and(|e| VIRTUAL_DISK_EXTENSIONS.contains(&e))
+    {
+        return non_app_result(
+            NonAppCategory::SystemAndRuntimes,
+            95,
+            format!(
+                "虚拟磁盘镜像（.{}），通常属于 WSL2、Docker 或虚拟机完整数据卷，受高风险保护",
+                unit.dominant_extension.as_deref().unwrap_or("vhdx")
             ),
         );
     }
