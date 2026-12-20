@@ -40,9 +40,43 @@ const CODE_EXTENSIONS: &[&str] = &[
 ];
 
 const TEMP_EXTENSIONS: &[&str] = &[
-    "tmp", "temp", "log", "dmp", "mdmp", "etl", "bak", "old", "orig", "crdownload", "part",
-    "download", "cache", "chk", "swp",
+    "tmp", "temp", "log", "dmp", "mdmp", "hprof", "snap", "etl", "bak", "old", "orig",
+    "crdownload", "part", "download", "cache", "chk", "swp",
 ];
+
+/// 判断文件名是否为分卷压缩包（如 `foo.7z.001`、`foo.zip.002`、`foo.part1.rar`、`foo.r00`）
+pub fn is_split_archive_filename(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    if let Some((stem, ext)) = low.rsplit_once('.') {
+        // 形如 .7z.001 / .zip.002 / .rar.001 / .tar.001
+        if ext.len() == 3
+            && ext.bytes().all(|b| b.is_ascii_digit())
+            && (stem.ends_with(".7z")
+                || stem.ends_with(".zip")
+                || stem.ends_with(".rar")
+                || stem.ends_with(".tar")
+                || stem.ends_with(".gz"))
+        {
+            return true;
+        }
+        // 形如 .r00 / .r01 / .z01 / .z02
+        if ext.len() == 3
+            && (ext.starts_with('r') || ext.starts_with('z'))
+            && ext[1..].bytes().all(|b| b.is_ascii_digit())
+        {
+            return true;
+        }
+        // 形如 .part1.rar / .part01.rar
+        if ext == "rar"
+            && let Some((_, part_seg)) = stem.rsplit_once(".part")
+            && !part_seg.is_empty()
+            && part_seg.bytes().all(|b| b.is_ascii_digit())
+        {
+            return true;
+        }
+    }
+    false
+}
 
 const SYSTEM_EXTENSIONS: &[&str] = &[
     "dll", "sys", "drv", "ocx", "cpl", "ttf", "otf", "ttc", "fon", "cat", "inf", "mui", "winmd",
@@ -196,6 +230,15 @@ fn classify_non_app_core(unit: &FileUnit, rules: &UserRules) -> FileOwnership {
             NonAppCategory::InstallersAndImages,
             93,
             "独立的软件安装包或镜像文件，未匹配到当前已安装应用".to_string(),
+        );
+    }
+
+    // 6B. 分卷压缩包（如 .7z.001/.7z.002/.part1.rar/.r00），归入压缩包与归档避免落入未归类杂项
+    if !unit.is_dir && is_split_archive_filename(&unit.name) {
+        return non_app_result(
+            NonAppCategory::Archives,
+            94,
+            "分卷压缩归档文件（建议成套核对后处理）".to_string(),
         );
     }
 
