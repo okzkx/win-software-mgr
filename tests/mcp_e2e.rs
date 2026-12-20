@@ -54,6 +54,11 @@ impl McpChildClient {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
+        let (result, _notifs) = self.request_collecting_notifications(method, params);
+        result
+    }
+
+    fn request_collecting_notifications(&mut self, method: &str, params: Value) -> (Value, Vec<Value>) {
         let id = self.next_id;
         self.next_id += 1;
         let line = json!({
@@ -67,24 +72,34 @@ impl McpChildClient {
         writeln!(stdin, "{line}").expect("写入请求失败");
         stdin.flush().expect("flush 失败");
 
-        let mut resp_line = String::new();
-        let n = self
-            .stdout
-            .read_line(&mut resp_line)
-            .expect("读取子进程 stdout 响应失败");
-        assert!(n > 0, "子进程在响应 method={method} 前提前关闭了 stdout");
+        let mut notifications = Vec::new();
+        loop {
+            let mut resp_line = String::new();
+            let n = self
+                .stdout
+                .read_line(&mut resp_line)
+                .expect("读取子进程 stdout 响应失败");
+            assert!(n > 0, "子进程在响应 method={method} 前提前关闭了 stdout");
 
-        let parsed: Value = serde_json::from_str(resp_line.trim()).unwrap_or_else(|e| {
-            panic!("stdout 必须为纯净 JSON-RPC 帧，解析失败: {e}; 原始输出: {resp_line:?}")
-        });
-        assert_eq!(parsed["jsonrpc"], "2.0");
-        assert_eq!(parsed["id"], id);
-        assert!(
-            parsed.get("error").is_none(),
-            "method={method} 返回了意外的 JSON-RPC 错误: {:?}",
-            parsed["error"]
-        );
-        parsed["result"].clone()
+            let parsed: Value = serde_json::from_str(resp_line.trim()).unwrap_or_else(|e| {
+                panic!("stdout 必须为纯净 JSON-RPC 帧，解析失败: {e}; 原始输出: {resp_line:?}")
+            });
+            assert_eq!(parsed["jsonrpc"], "2.0");
+
+            // 服务端在长操作期间发出的 notifications/progress 帧没有 id 字段
+            if parsed.get("id").is_none() {
+                notifications.push(parsed);
+                continue;
+            }
+
+            assert_eq!(parsed["id"], id);
+            assert!(
+                parsed.get("error").is_none(),
+                "method={method} 返回了意外的 JSON-RPC 错误: {:?}",
+                parsed["error"]
+            );
+            return (parsed["result"].clone(), notifications);
+        }
     }
 
     fn call_tool(&mut self, name: &str, args: Value) -> Value {
@@ -142,8 +157,8 @@ fn real_mcp_subprocess_runs_full_governance_lifecycle_and_exits_cleanly() {
     let tools_list = client.request("tools/list", json!({}));
     assert_eq!(
         tools_list["tools"].as_array().unwrap().len(),
-        21,
-        "应完整注册全部 21 个 MCP 工具"
+        22,
+        "应完整注册全部 22 个 MCP 工具（含 7.3.2 专项侦察工具）"
     );
 
     // 2. 读取内置安全红线 Resource 与工作流 Prompt
@@ -175,15 +190,31 @@ fn real_mcp_subprocess_runs_full_governance_lifecycle_and_exits_cleanly() {
     let drives = client.call_tool("winatlas_get_drives_and_status", json!({}));
     assert_eq!(drives["isError"], false);
 
-    let scan = client.call_tool(
-        "winatlas_scan",
+    let (scan, progress_notifs) = client.request_collecting_notifications(
+        "tools/call",
         json!({
-            "drives": [sandbox_root.to_string_lossy()],
-            "use_cache": false,
-            "prefer_fast_channel": false
+            "name": "winatlas_scan",
+            "arguments": {
+                "drives": [sandbox_root.to_string_lossy()],
+                "use_cache": false,
+                "prefer_fast_channel": false
+            },
+            "_meta": {
+                "progressToken": "e2e-scan-progress-1"
+            }
         }),
     );
     assert_eq!(scan["isError"], false);
+    assert!(
+        !progress_notifs.is_empty(),
+        "传入 progressToken 后扫描应至少发出一条标准 notifications/progress 心跳"
+    );
+    assert!(
+        progress_notifs.iter().all(|n| {
+            n["method"] == "notifications/progress"
+                && n["params"]["progressToken"] == "e2e-scan-progress-1"
+        })
+    );
     assert_eq!(
         scan["structuredContent"]["volume_conservations"]
             .as_array()
@@ -196,9 +227,35 @@ fn real_mcp_subprocess_runs_full_governance_lifecycle_and_exits_cleanly() {
         true
     );
 
-    // 4. 空间总览、目录树钻取、单文件检索与归属证据链反查
+    // 4. 空间总览（全盘口径一致）、目录树钻取、单文件检索（含无关键词 Top 排行）、专项侦察与归属证据链反查
     let overview = client.call_tool("winatlas_space_overview", json!({ "top_n": 5 }));
     assert_eq!(overview["isError"], false);
+    assert_eq!(overview["structuredContent"]["scope_mode"], "full_volume");
+    assert_eq!(
+        overview["structuredContent"]["total_bytes"],
+        scan["structuredContent"]["volume_conservations"][0]["scanned_total_bytes"]
+    );
+    // 验证响应报文瘦身：content[0].text 不再重复塞入整份 JSON 代码块
+    assert!(
+        !overview["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("```json"),
+        "默认响应不应在 content[0].text 中重复序列化整份 JSON"
+    );
+
+    let top_files = client.call_tool(
+        "winatlas_search_files",
+        json!({ "only_files": true, "limit": 5 }),
+    );
+    assert_eq!(top_files["isError"], false);
+    assert!(!top_files["structuredContent"]["items"].as_array().unwrap().is_empty());
+
+    let bloat_res = client.call_tool(
+        "winatlas_find_dev_and_duplicate_bloat",
+        json!({ "dev_cache_min_mb": 1, "include_duplicates": false }),
+    );
+    assert_eq!(bloat_res["isError"], false);
 
     let tree = client.call_tool(
         "winatlas_browse_disk_tree",
