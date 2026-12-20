@@ -1074,3 +1074,309 @@ fn bidirectional_convergence_subtree_inheritance_f02_dedup_and_conservation_end_
         }
     ));
 }
+
+#[test]
+fn step7_1_attribution_corrections_f05_f06_f07_and_zero_byte_conservation() {
+    use win_software_mgr::actions::cleanup_risk::{CleanupRiskLevel, assess_cleanup_risk};
+    use win_software_mgr::actions::safety::PathSafetyGuard;
+    use win_software_mgr::classifier::boundary::DirectoryBoundaryKind;
+    use win_software_mgr::classifier::convergence::{AttributionDecision, converge_volume_tree};
+    use win_software_mgr::fs_tree::{FsTree, node_flags};
+    use win_software_mgr::scanner::anchors::{
+        AuthorityAnchor, AuthorityAnchorSet, AuthorityAnchorSource,
+    };
+
+    // 构造模拟 C:\ 全盘目录树，复刻 F-05 ~ F-07 全部实机踩坑案例
+    let mut tree = FsTree::new(r"C:\", 0);
+    let root = tree.root_id().unwrap();
+
+    // 1. F-05：Rust 源码仓库内的 target\debug\deps\build-script.exe（不应晋升便携应用）
+    let ws = tree.add_child(root, "Workspace", 0, 0, node_flags::IS_DIR);
+    let renderer = tree.add_child(ws, "renderer", 0, 0, node_flags::IS_DIR);
+    tree.add_child(renderer, ".git", 0, 0, node_flags::IS_DIR);
+    tree.add_child(renderer, "Cargo.toml", 512, 0, 0);
+    let src_dir = tree.add_child(renderer, "src", 0, 0, node_flags::IS_DIR);
+    let main_rs = tree.add_child(src_dir, "main.rs", 2048, 0, 0);
+    let target = tree.add_child(renderer, "target", 0, 0, node_flags::IS_DIR);
+    let debug = tree.add_child(target, "debug", 0, 0, node_flags::IS_DIR);
+    let deps = tree.add_child(debug, "deps", 0, 0, node_flags::IS_DIR);
+    let deps_exe = tree.add_child(deps, "build-script.exe", 50_000, 0, 0);
+
+    // 2. F-05：Unity 工程 Library/ 含可执行工具也不应晋升
+    let unity_proj = tree.add_child(ws, "MyUnityGame", 0, 0, node_flags::IS_DIR);
+    tree.add_child(unity_proj, "Assets", 0, 0, node_flags::IS_DIR);
+    tree.add_child(unity_proj, "ProjectSettings", 0, 0, node_flags::IS_DIR);
+    let unity_lib = tree.add_child(unity_proj, "Library", 0, 0, node_flags::IS_DIR);
+    let unity_lib_bin = tree.add_child(unity_lib, "bee.exe", 12_000, 0, 0);
+
+    // 3. F-06 & F-07：AppData\Local 下的多应用容器、Unity\cache（词边界防撞 Community）与 NVIDIA\DXCache
+    let users = tree.add_child(root, "Users", 0, 0, node_flags::IS_DIR);
+    let demo = tree.add_child(users, "demo", 0, 0, node_flags::IS_DIR);
+    let appdata = tree.add_child(demo, "AppData", 0, 0, node_flags::IS_DIR);
+    let local = tree.add_child(appdata, "Local", 0, 0, node_flags::IS_DIR);
+
+    let ms_container = tree.add_child(local, "Microsoft", 0, 0, node_flags::IS_DIR);
+    tree.add_child(ms_container, "shared.dat", 4096, 0, 0);
+    let programs_container = tree.add_child(local, "Programs", 0, 0, node_flags::IS_DIR);
+    tree.add_child(programs_container, "idx.dat", 1024, 0, 0);
+
+    let unity_data = tree.add_child(local, "Unity", 0, 0, node_flags::IS_DIR);
+    let unity_cache = tree.add_child(unity_data, "cache", 0, 0, node_flags::IS_DIR);
+    let unity_cache_file = tree.add_child(unity_cache, "pkg.bin", 80_000, 0, 0);
+
+    let nv_data = tree.add_child(local, "NVIDIA", 0, 0, node_flags::IS_DIR);
+    let nv_dxcache = tree.add_child(nv_data, "DXCache", 0, 0, node_flags::IS_DIR);
+    let nv_dxcache_file = tree.add_child(nv_dxcache, "shader.bin", 90_000, 0, 0);
+
+    // 4. F-07：C:\Windows 绝不被 SDK 锚点占领
+    let windows_dir = tree.add_child(root, "Windows", 0, 0, node_flags::IS_DIR);
+    let win_sys = tree.add_child(windows_dir, "System32", 0, 0, node_flags::IS_DIR);
+    tree.add_child(win_sys, "kernel32.dll", 30_000, 0, 0);
+
+    // 5. F-07：$Recycle.Bin 独立隔离，不归属给应用也不出现在默认搜索中
+    let recycle = tree.add_child(root, "$Recycle.Bin", 0, 0, node_flags::IS_DIR);
+    let sid = tree.add_child(recycle, "S-1-5-21", 0, 0, node_flags::IS_DIR);
+    let recycled_file = tree.add_child(sid, "deleted_demo_tool.exe", 40_000, 0, 0);
+
+    // 6. F-07：.vhdx 与 .vmdk 虚拟磁盘不再归入可清理安装包
+    let wsl_dir = tree.add_child(root, "WSL", 0, 0, node_flags::IS_DIR);
+    let vhdx_file = tree.add_child(wsl_dir, "ext4.vhdx", 200_000, 0, 0);
+    let vmdk_file = tree.add_child(wsl_dir, "ubuntu.vmdk", 150_000, 0, 0);
+
+    // 7. 正常便携软件应依旧可被正确识别晋升
+    let softwares = tree.add_child(root, "Softwares", 0, 0, node_flags::IS_DIR);
+    let real_portable = tree.add_child(softwares, "RealGreenTool", 0, 0, node_flags::IS_DIR);
+    tree.add_child(real_portable, "realgreentool.exe", 15_000, 0, 0);
+
+    tree.recompute_aggregates();
+
+    // 刻意把 Visual Studio Community 2022 放在 Unity 之前，验证词边界不再把 Unity 错配给 Community
+    let mut apps = vec![
+        make_app(
+            "vs-community",
+            "Visual Studio Community 2022",
+            Some("Microsoft Corporation"),
+            Some(r"C:\Program Files\Microsoft Visual Studio\2022\Community"),
+            None,
+            InstallSource::RegistrySystem,
+        ),
+        make_app(
+            "unity6",
+            "Unity 6000.1.0f1",
+            Some("Unity Technologies ApS"),
+            Some(r"C:\Program Files\Unity\Hub\Editor\6000.1.0f1"),
+            None,
+            InstallSource::RegistrySystem,
+        ),
+        make_app(
+            "nvidia-driver",
+            "NVIDIA Graphics Driver",
+            Some("NVIDIA Corporation"),
+            Some(r"C:\Program Files\NVIDIA Corporation\Display"),
+            None,
+            InstallSource::RegistrySystem,
+        ),
+        make_app(
+            "bad-sdk",
+            "Broken Windows SDK",
+            Some("Vendor"),
+            Some(r"C:\Windows"),
+            None,
+            InstallSource::RegistrySystem,
+        ),
+    ];
+
+    let mut anchors = AuthorityAnchorSet::default();
+    // 尝试注入指向 C:\Windows 的错误 SDK 锚点，应被直接拒绝
+    anchors.insert_anchor(AuthorityAnchor {
+        path_key: r"C:\Windows".to_string(),
+        app_id_hint: "bad-sdk".to_string(),
+        app_name: "Broken Windows SDK".to_string(),
+        source: AuthorityAnchorSource::MsiComponent,
+        role: AttributionRole::InstallFiles,
+        confidence: 99,
+        detail: "恶意或错误的系统根锚点".to_string(),
+    });
+    assert!(
+        !anchors.by_path.contains_key(r"c:\windows"),
+        "C:\\Windows 绝不允许写入权威锚点表"
+    );
+
+    let rules = UserRules::default();
+    let graph = converge_volume_tree(tree, &mut apps, &anchors, &rules);
+
+    // 校验 1：仅 1 个真实便携应用（RealGreenTool）晋升，target/debug/deps 与 Unity Library 零误晋升
+    assert_eq!(graph.conservation.promoted_portable_apps, 1);
+    assert!(
+        !graph.decision_of(deps).unwrap().is_attributed(),
+        "target\\debug\\deps 不应被误晋升或归属为便携应用"
+    );
+    assert!(
+        !graph.decision_of(deps_exe).unwrap().is_attributed(),
+        "deps 内的编译产物 exe 不应归属为应用本体"
+    );
+    assert!(
+        !graph.decision_of(unity_lib_bin).unwrap().is_attributed(),
+        "Unity Library 内部文件不应被误晋升为应用"
+    );
+    assert!(matches!(
+        graph.decision_of(main_rs),
+        Some(AttributionDecision::NonApp {
+            category: NonAppCategory::SourceAndGitRepos,
+            ..
+        })
+    ));
+
+    // 校验 2：AppData\Local\Unity 精准归属 Unity（非 Visual Studio Community），且 cache 自动降级为 CacheAndLogs
+    assert_eq!(
+        graph.decision_of(unity_data).and_then(|d| d.app_id()),
+        Some("unity6")
+    );
+    assert!(matches!(
+        graph.decision_of(unity_cache),
+        Some(AttributionDecision::Attributed {
+            app_id,
+            role: AttributionRole::CacheAndLogs,
+            ..
+        }) if app_id == "unity6"
+    ));
+    assert!(matches!(
+        graph.decision_of(unity_cache_file),
+        Some(AttributionDecision::Attributed {
+            app_id,
+            role: AttributionRole::CacheAndLogs,
+            ..
+        }) if app_id == "unity6"
+    ));
+
+    // 校验 3：AppData\Local\NVIDIA\DXCache 自动降级为 CacheAndLogs
+    assert!(matches!(
+        graph.decision_of(nv_dxcache),
+        Some(AttributionDecision::Attributed {
+            app_id,
+            role: AttributionRole::CacheAndLogs,
+            ..
+        }) if app_id == "nvidia-driver"
+    ));
+    assert!(matches!(
+        graph.decision_of(nv_dxcache_file),
+        Some(AttributionDecision::Attributed {
+            role: AttributionRole::CacheAndLogs,
+            ..
+        })
+    ));
+
+    // 校验 4：AppData\Local\Microsoft 与 Programs 保持 MultiAppContainer，绝不标为 OrphanedAppResidue
+    assert_eq!(
+        graph.boundary_of(ms_container),
+        Some(DirectoryBoundaryKind::MultiAppContainer)
+    );
+    assert!(!matches!(
+        graph.decision_of(ms_container),
+        Some(AttributionDecision::NonApp {
+            category: NonAppCategory::OrphanedAppResidue,
+            ..
+        })
+    ));
+    assert!(!matches!(
+        graph.decision_of(programs_container),
+        Some(AttributionDecision::NonApp {
+            category: NonAppCategory::OrphanedAppResidue,
+            ..
+        })
+    ));
+
+    // 校验 5：C:\Windows 归属系统组件，绝不被 bad-sdk 占据
+    assert!(matches!(
+        graph.decision_of(windows_dir),
+        Some(AttributionDecision::NonApp {
+            category: NonAppCategory::SystemAndRuntimes,
+            ..
+        })
+    ));
+
+    // 校验 6：$Recycle.Bin 独立隔离且默认搜索不命中
+    assert!(graph.decision_of(recycle).unwrap().is_recycle_bin());
+    assert!(graph.decision_of(recycled_file).unwrap().is_recycle_bin());
+    assert_eq!(graph.conservation.recycle_bin_bytes, 40_000);
+    assert!(
+        graph.search_nodes("deleted_demo_tool", 10).is_empty(),
+        "默认搜索不应返回回收站内已删除文件"
+    );
+
+    // 校验 7：.vhdx/.vmdk 不再归入 InstallersAndImages
+    assert!(!matches!(
+        graph.decision_of(vhdx_file),
+        Some(AttributionDecision::NonApp {
+            category: NonAppCategory::InstallersAndImages,
+            ..
+        })
+    ));
+    assert!(!matches!(
+        graph.decision_of(vmdk_file),
+        Some(AttributionDecision::NonApp {
+            category: NonAppCategory::InstallersAndImages,
+            ..
+        })
+    ));
+
+    // 校验 8：全盘守恒误差严格为 0 B
+    assert!(
+        graph.conservation.is_exact(),
+        "全盘守恒误差必须为 0 B，实际：{:?}",
+        graph.conservation
+    );
+
+    // 校验 9：风险分级器与归属引擎完全自洽
+    let mut report = recompute_report(apps, vec![], &[], &rules, vec![], 10);
+    report.volume_graphs = vec![graph];
+    let guard = PathSafetyGuard::from_context(Some(&report), None, None);
+
+    let r_deps = assess_cleanup_risk(
+        r"C:\Workspace\renderer\target\debug\deps",
+        &guard,
+        Some(&report),
+    );
+    assert_ne!(
+        r_deps.risk_level,
+        CleanupRiskLevel::Forbidden,
+        "构建输出目录 deps 不应再被判为 Forbidden"
+    );
+    assert_eq!(r_deps.risk_level, CleanupRiskLevel::LowRegenerable);
+
+    let r_dxcache = assess_cleanup_risk(
+        r"C:\Users\demo\AppData\Local\NVIDIA\DXCache",
+        &guard,
+        Some(&report),
+    );
+    assert_eq!(r_dxcache.risk_level, CleanupRiskLevel::LowRegenerable);
+    assert!(r_dxcache.allowed_by_default);
+
+    let r_unity_cache = assess_cleanup_risk(
+        r"C:\Users\demo\AppData\Local\Unity\cache",
+        &guard,
+        Some(&report),
+    );
+    assert_eq!(r_unity_cache.risk_level, CleanupRiskLevel::LowRegenerable);
+    assert!(r_unity_cache.allowed_by_default);
+
+    let r_ms = assess_cleanup_risk(
+        r"C:\Users\demo\AppData\Local\Microsoft",
+        &guard,
+        Some(&report),
+    );
+    assert_eq!(r_ms.risk_level, CleanupRiskLevel::HighProtected);
+    assert!(!r_ms.allowed_by_default);
+
+    let r_vhdx = assess_cleanup_risk(r"C:\WSL\ext4.vhdx", &guard, Some(&report));
+    assert_eq!(r_vhdx.risk_level, CleanupRiskLevel::HighProtected);
+    assert_eq!(r_vhdx.code, "VIRTUAL_DISK_IMAGE_PROTECTED");
+    assert!(!r_vhdx.allowed_by_default);
+
+    let r_recycle = assess_cleanup_risk(
+        r"C:\$Recycle.Bin\S-1-5-21\deleted_demo_tool.exe",
+        &guard,
+        Some(&report),
+    );
+    assert_eq!(r_recycle.risk_level, CleanupRiskLevel::Forbidden);
+}

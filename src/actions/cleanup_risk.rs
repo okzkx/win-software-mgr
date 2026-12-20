@@ -11,7 +11,11 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::safety::{PathSafetyGuard, PathSafetyVerdict};
+use crate::classifier::boundary::{
+    DirectoryBoundaryKind, is_app_data_vendor_container, is_regenerable_cache_dir_name,
+};
 use crate::classifier::convergence::AttributionDecision;
+use crate::classifier::non_app::VIRTUAL_DISK_EXTENSIONS;
 use crate::format::normalize_path_key;
 use crate::model::{AttributionRole, FileOwnership, NonAppCategory, ScanReport};
 
@@ -82,6 +86,49 @@ pub fn assess_cleanup_risk(
 
     let path_obj = Path::new(trimmed);
 
+    // 1B. 多应用厂商容器目录保护（如 AppData\Local\Microsoft / Programs / Packages / Tencent）
+    let norm_key = normalize_path_key(trimmed);
+    let leaf_low = path_obj
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if is_app_data_vendor_container(&norm_key, &leaf_low) {
+        return CleanupRiskAssessment {
+            path: trimmed.to_string(),
+            risk_level: CleanupRiskLevel::HighProtected,
+            risk_label: CleanupRiskLevel::HighProtected.label().to_string(),
+            code: "MULTI_APP_CONTAINER_PROTECTED".to_string(),
+            owner_label: "多应用共享容器目录".to_string(),
+            reason: "该目录为多应用共享容器（如 Microsoft/Programs/Packages/Tencent），内部包含多个独立软件数据，默认拦截整体清理"
+                .to_string(),
+            review_hint: "请展开浏览其内部具体子目录或缓存目录，切勿整体清理容器".to_string(),
+            allowed_by_default: false,
+        };
+    }
+
+    // 1C. 虚拟磁盘镜像高风险保护（.vhd/.vhdx/.vmdk/.qcow2/.vdi，严防误删 WSL2/Docker/虚拟机数据卷）
+    let ext_low = path_obj
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if VIRTUAL_DISK_EXTENSIONS.contains(&ext_low.as_str()) {
+        return CleanupRiskAssessment {
+            path: trimmed.to_string(),
+            risk_level: CleanupRiskLevel::HighProtected,
+            risk_label: CleanupRiskLevel::HighProtected.label().to_string(),
+            code: "VIRTUAL_DISK_IMAGE_PROTECTED".to_string(),
+            owner_label: format!("虚拟磁盘镜像（.{ext_low}）"),
+            reason: format!(
+                "虚拟磁盘镜像（.{ext_low}）通常包含 WSL2 Linux 子系统、Docker 容器卷或虚拟机全部数据，默认高风险保护拦截"
+            ),
+            review_hint: "如需缩容 WSL2/Docker 请使用官方命令；仅在确认虚拟机已废弃时才可显式放行"
+                .to_string(),
+            allowed_by_default: false,
+        };
+    }
+
     // 2. 源码/Git 仓库硬保护检查（即使尚未扫描或位于任意普通目录）
     if contains_git_repository(path_obj) {
         return CleanupRiskAssessment {
@@ -111,10 +158,22 @@ pub fn assess_cleanup_risk(
 fn assess_from_scan_report(path: &str, report: &ScanReport) -> Option<CleanupRiskAssessment> {
     // 优先查全盘目录树归属图
     for graph in &report.volume_graphs {
-        if let Some(nid) = graph.tree.find_node_by_path(path)
-            && let Some(dec) = graph.decision_of(nid)
-        {
-            return Some(assess_from_decision(path, dec));
+        if let Some(nid) = graph.tree.find_node_by_path(path) {
+            if graph.boundary_of(nid) == Some(DirectoryBoundaryKind::MultiAppContainer) {
+                return Some(CleanupRiskAssessment {
+                    path: path.to_string(),
+                    risk_level: CleanupRiskLevel::HighProtected,
+                    risk_label: CleanupRiskLevel::HighProtected.label().to_string(),
+                    code: "MULTI_APP_CONTAINER_PROTECTED".to_string(),
+                    owner_label: "多应用共享容器目录".to_string(),
+                    reason: "目录边界识别为多应用共享容器，默认拦截整体清理".to_string(),
+                    review_hint: "请展开查看内部具体的子目录或缓存项后再决定".to_string(),
+                    allowed_by_default: false,
+                });
+            }
+            if let Some(dec) = graph.decision_of(nid) {
+                return Some(assess_from_decision(path, dec));
+            }
         }
     }
 
@@ -135,7 +194,20 @@ fn assess_from_scan_report(path: &str, report: &ScanReport) -> Option<CleanupRis
             role,
             evidence,
             ..
-        } => assess_attributed(path, app_name, *role, evidence),
+        } => {
+            // 若命中父级应用数据/配置单元，但目标子路径本身是标准可再生缓存目录（如 NVIDIA\DXCache、Unity\cache），自动降级为 CacheAndLogs
+            let effective_role = if matches!(role, AttributionRole::UserData | AttributionRole::Config)
+                && Path::new(path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|n| is_regenerable_cache_dir_name(&n.to_ascii_lowercase()))
+            {
+                AttributionRole::CacheAndLogs
+            } else {
+                *role
+            };
+            assess_attributed(path, app_name, effective_role, evidence)
+        }
         FileOwnership::NonApp {
             category, reason, ..
         } => assess_non_app(path, *category, reason),
@@ -161,6 +233,16 @@ fn assess_from_decision(path: &str, dec: &AttributionDecision) -> CleanupRiskAss
             owner_label: "系统无权限保护区".to_string(),
             reason: format!("属于系统无权限保护区（{reason}），禁止清理"),
             review_hint: "受操作系统保护，不可清理".to_string(),
+            allowed_by_default: false,
+        },
+        AttributionDecision::RecycleBin { reason } => CleanupRiskAssessment {
+            path: path.to_string(),
+            risk_level: CleanupRiskLevel::Forbidden,
+            risk_label: CleanupRiskLevel::Forbidden.label().to_string(),
+            code: "RECYCLE_BIN_SYSTEM_MANAGED".to_string(),
+            owner_label: "系统回收站".to_string(),
+            reason: format!("位于系统回收站内（{reason}），禁止通过清理工具直接操作"),
+            review_hint: "请前往 Windows 回收站人工核对并手动清空".to_string(),
             allowed_by_default: false,
         },
     }

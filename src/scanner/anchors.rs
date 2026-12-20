@@ -64,10 +64,53 @@ pub struct AuthorityAnchorSet {
     pub file_associations: HashMap<String, FileAssociationInfo>,
 }
 
+/// 判断规范化路径是否为 Windows 系统根或公共顶层容器（禁止任何软件安装锚点认领）
+pub fn is_forbidden_system_anchor_path(norm: &str) -> bool {
+    if norm.len() <= 3 {
+        return true;
+    }
+    let Some(rest) = norm.get(3..) else {
+        return true;
+    };
+    const FORBIDDEN_EXACT: &[&str] = &[
+        "windows",
+        r"windows\system32",
+        r"windows\syswow64",
+        r"windows\winsxs",
+        r"windows\fonts",
+        r"windows\installer",
+        r"windows\temp",
+        r"windows\assembly",
+        r"windows\system32\drivers",
+        "program files",
+        "program files (x86)",
+        r"program files\common files",
+        r"program files (x86)\common files",
+        "programdata",
+        r"programdata\microsoft",
+        "users",
+        "$recycle.bin",
+        "system volume information",
+        "recovery",
+        "boot",
+        "efi",
+        "perflogs",
+    ];
+    if FORBIDDEN_EXACT.contains(&rest) {
+        return true;
+    }
+    rest.starts_with(r"windows\system32\")
+        || rest.starts_with(r"windows\syswow64\")
+        || rest.starts_with(r"windows\winsxs\")
+        || rest.starts_with(r"windows\installer\")
+        || rest.starts_with(r"windows\assembly\")
+        || rest.starts_with(r"$recycle.bin\")
+}
+
 impl AuthorityAnchorSet {
     pub fn insert_anchor(&mut self, anchor: AuthorityAnchor) {
         let key = normalize_path_key(&anchor.path_key);
-        if key.len() <= 3 {
+        if is_forbidden_system_anchor_path(&key) {
             return;
         }
         let mut entry = anchor;
