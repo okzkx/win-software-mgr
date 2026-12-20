@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::classifier::fingerprint::{StructureFingerprint, detect_directory_fingerprint};
 use crate::format::normalize_path_key;
-use crate::fs_tree::{FsTree, NodeId, is_volume_root_path};
+use crate::fs_tree::{FsTree, NO_NODE, NodeId, is_volume_root_path};
 use crate::model::{NonAppCategory, UserRules};
 use crate::scanner::portable_git::looks_like_installer_filename;
 
@@ -119,7 +119,7 @@ const BUILTIN_CONTAINER_NAMES: &[&str] = &[
     "游戏",
 ];
 
-/// 应用内部常见的可执行子目录名（若其父目录不是容器，应向上收拢到父目录作为真正的应用根）
+/// 应用内部常见的可执行子目录名（若其父目录不是容器或构建目录，应向上收拢到父目录作为真正的应用根）
 const APP_INTERNAL_BIN_DIRS: &[&str] = &[
     "bin",
     "bin64",
@@ -131,12 +131,86 @@ const APP_INTERNAL_BIN_DIRS: &[&str] = &[
     "win32",
     "app",
     "application",
-    "release",
     "current",
     "editor",
     "client",
     "launcher",
     "runtime",
+];
+
+/// 构建产物、依赖缓存、临时目录与系统特殊目录名（严禁晋升为独立便携应用根）
+const NO_PROMOTION_DIR_NAMES: &[&str] = &[
+    "target",
+    "deps",
+    "debug",
+    "release",
+    "obj",
+    "dist",
+    "out",
+    "build",
+    "build-scripts",
+    "incremental",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "site-packages",
+    "wheels",
+    "intermediate",
+    "deriveddatacache",
+    "temp",
+    "tmp",
+    "cache",
+    "caches",
+    "dxcache",
+    "d3dscache",
+    "shadercache",
+    "gpucache",
+    "code cache",
+    "crashdumps",
+    "crashpad",
+    "logs",
+    ".cargo",
+    ".gradle",
+    ".nuget",
+    ".git",
+    ".hg",
+    ".svn",
+    "$recycle.bin",
+    "winsxs",
+    "package cache",
+    "assembly",
+    "installer",
+];
+
+/// 严禁内部发生便携应用反向晋升的祖先目录名（防止构建输出、缓存、系统与 AppData 误晋升）
+const NO_PROMOTION_ANCESTOR_NAMES: &[&str] = &[
+    "target",
+    "deps",
+    "debug",
+    "obj",
+    "dist",
+    "out",
+    "build",
+    "build-scripts",
+    "incremental",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "site-packages",
+    "intermediate",
+    "deriveddatacache",
+    "temp",
+    "tmp",
+    ".cargo",
+    ".gradle",
+    ".nuget",
+    ".git",
+    "$recycle.bin",
+    "windows",
+    "appdata",
+    "programdata",
 ];
 
 /// 在紧凑目录树上执行单遍自底向上边界内聚度分析
@@ -227,6 +301,40 @@ pub fn analyze_tree_boundaries(tree: &FsTree, rules: &UserRules) -> TreeBoundary
             }
         }
 
+        // 规则 0：源码工程 / Git 仓库 / Node 工程 / Python 虚拟环境 / Unity & Rust 工程根
+        // 优先级高于“子容器/子应用根”规则，防止内部 target/debug/deps 或工具脚本把整个代码仓库拆成容器或误晋升
+        if is_dev_project_root(tree, node_id, fingerprint) {
+            entries[idx] = Some(NodeBoundaryInfo {
+                kind: DirectoryBoundaryKind::PersonalSemanticCluster(
+                    NonAppCategory::SourceAndGitRepos,
+                ),
+                fingerprint,
+            });
+            continue;
+        }
+
+        // 规则 0B：明确的可再生开发构建缓存目录（如 Rust target/、Unity Library/、node_modules/、UE Intermediate/）
+        if is_dev_build_cache_dir(tree, node_id, &name_low) {
+            entries[idx] = Some(NodeBoundaryInfo {
+                kind: DirectoryBoundaryKind::SoftwareDataOrCacheAtom,
+                fingerprint: fingerprint.or(Some(StructureFingerprint::SoftwareCacheOrDb)),
+            });
+            continue;
+        }
+
+        // 规则 0C：常见构建输出/临时目录绝不作为独立便携应用根
+        if NO_PROMOTION_DIR_NAMES.contains(&name_low.as_str()) {
+            let kind = if fingerprint == Some(StructureFingerprint::SoftwareCacheOrDb)
+                || matches!(name_low.as_str(), "temp" | "tmp" | "cache" | "caches" | "logs")
+            {
+                DirectoryBoundaryKind::SoftwareDataOrCacheAtom
+            } else {
+                DirectoryBoundaryKind::NeutralFolder
+            };
+            entries[idx] = Some(NodeBoundaryInfo { kind, fingerprint });
+            continue;
+        }
+
         // 规则 1：目录内含强软件框架指纹 -> 独立应用根（并吸收内部 bin 子目录）
         if fingerprint.is_some_and(StructureFingerprint::is_app_root_signal) {
             for &child_app in &child_app_roots {
@@ -273,25 +381,7 @@ pub fn analyze_tree_boundaries(tree: &FsTree, rules: &UserRules) -> TreeBoundary
             }
         }
 
-        // 规则 4：Git 仓库 / Node 工程 / Python 虚拟环境 -> 源码与 Git 仓库簇
-        if matches!(
-            fingerprint,
-            Some(
-                StructureFingerprint::GitRepository
-                    | StructureFingerprint::NodeProject
-                    | StructureFingerprint::PythonVenv
-            )
-        ) {
-            entries[idx] = Some(NodeBoundaryInfo {
-                kind: DirectoryBoundaryKind::PersonalSemanticCluster(
-                    NonAppCategory::SourceAndGitRepos,
-                ),
-                fingerprint,
-            });
-            continue;
-        }
-
-        // 规则 5：直接包含非安装包可执行文件 -> 独立应用根（供父层按需上收）
+        // 规则 4：直接包含非安装包可执行文件 -> 独立应用根（供父层按需上收）
         if direct_non_installer_exe {
             entries[idx] = Some(NodeBoundaryInfo {
                 kind: DirectoryBoundaryKind::SingleAppRoot,
@@ -300,7 +390,7 @@ pub fn analyze_tree_boundaries(tree: &FsTree, rules: &UserRules) -> TreeBoundary
             continue;
         }
 
-        // 规则 6：缓存或本地数据库结构 -> 软件数据/缓存原子
+        // 规则 5：缓存或本地数据库结构 -> 软件数据/缓存原子
         if fingerprint == Some(StructureFingerprint::SoftwareCacheOrDb) {
             entries[idx] = Some(NodeBoundaryInfo {
                 kind: DirectoryBoundaryKind::SoftwareDataOrCacheAtom,
@@ -346,7 +436,154 @@ pub fn analyze_tree_boundaries(tree: &FsTree, rules: &UserRules) -> TreeBoundary
         });
     }
 
+    // 自顶向下二次收敛：位于源码工程、开发构建缓存、临时目录、系统目录或 AppData 内部的子目录
+    // 一律禁止保留为 SingleAppRoot，根治 target/debug/deps 等误晋升为便携应用
+    let mut in_no_promotion_zone = vec![false; tree.len()];
+    for idx in 0..tree.len() {
+        let node_id = idx as NodeId;
+        let Some(node) = tree.node(node_id) else {
+            continue;
+        };
+        if !node.is_dir() {
+            continue;
+        }
+        let parent_blocked = node.parent != NO_NODE && in_no_promotion_zone[node.parent as usize];
+        let name_low = tree.node_name(node_id).to_ascii_lowercase();
+        let cur_kind = entries[idx].map(|e| e.kind);
+        let self_blocks = matches!(
+            cur_kind,
+            Some(
+                DirectoryBoundaryKind::PersonalSemanticCluster(NonAppCategory::SourceAndGitRepos)
+                    | DirectoryBoundaryKind::SoftwareDataOrCacheAtom
+            )
+        ) || NO_PROMOTION_ANCESTOR_NAMES.contains(&name_low.as_str());
+
+        if parent_blocked || self_blocks {
+            in_no_promotion_zone[idx] = true;
+            if let Some(info) = entries[idx].as_mut()
+                && matches!(
+                    info.kind,
+                    DirectoryBoundaryKind::SingleAppRoot | DirectoryBoundaryKind::InternalAppChild
+                )
+            {
+                info.kind = if info.fingerprint == Some(StructureFingerprint::SoftwareCacheOrDb) {
+                    DirectoryBoundaryKind::SoftwareDataOrCacheAtom
+                } else {
+                    DirectoryBoundaryKind::NeutralFolder
+                };
+            }
+        }
+    }
+
     TreeBoundaryMap { entries }
+}
+
+/// 零磁盘 IO 检测目录是否为研发源码工程根（.git / Rust / Unity / Node / Python / C# / Java / Go）
+fn is_dev_project_root(
+    tree: &FsTree,
+    dir_id: NodeId,
+    fingerprint: Option<StructureFingerprint>,
+) -> bool {
+    if matches!(
+        fingerprint,
+        Some(
+            StructureFingerprint::GitRepository
+                | StructureFingerprint::NodeProject
+                | StructureFingerprint::PythonVenv
+        )
+    ) {
+        return true;
+    }
+
+    let mut has_cargo_toml = false;
+    let mut has_src_dir = false;
+    let mut has_target_dir = false;
+    let mut has_assets_dir = false;
+    let mut has_project_settings_dir = false;
+    let mut has_uproject = false;
+    let mut has_source_dir = false;
+    let mut has_sln_or_csproj = false;
+    let mut has_obj_or_bin = false;
+    let mut has_go_or_jvm_manifest = false;
+
+    for cid in tree.children(dir_id) {
+        let Some(cn) = tree.node(cid) else {
+            continue;
+        };
+        let cname_low = tree.node_name(cid).to_ascii_lowercase();
+        if cn.is_dir() {
+            match cname_low.as_str() {
+                "src" | "crates" => has_src_dir = true,
+                "target" => has_target_dir = true,
+                "assets" => has_assets_dir = true,
+                "projectsettings" => has_project_settings_dir = true,
+                "source" => has_source_dir = true,
+                "obj" | "bin" => has_obj_or_bin = true,
+                _ => {}
+            }
+        } else if cname_low == "cargo.toml" {
+            has_cargo_toml = true;
+        } else if cname_low.ends_with(".uproject") {
+            has_uproject = true;
+        } else if cname_low.ends_with(".sln") || cname_low.ends_with(".csproj") {
+            has_sln_or_csproj = true;
+        } else if matches!(
+            cname_low.as_str(),
+            "go.mod" | "pom.xml" | "build.gradle" | "build.gradle.kts" | "pyproject.toml"
+        ) {
+            has_go_or_jvm_manifest = true;
+        }
+    }
+
+    (has_cargo_toml && (has_src_dir || has_target_dir))
+        || (has_assets_dir && has_project_settings_dir)
+        || (has_uproject && has_source_dir)
+        || (has_sln_or_csproj && has_obj_or_bin)
+        || (has_go_or_jvm_manifest && (has_src_dir || has_target_dir))
+}
+
+/// 零磁盘 IO 检测明确可一键重建的开发构建缓存目录（如 Rust target/、Unity Library/、node_modules/）
+fn is_dev_build_cache_dir(tree: &FsTree, dir_id: NodeId, name_low: &str) -> bool {
+    if matches!(name_low, "node_modules" | "__pycache__") {
+        return true;
+    }
+    let parent_id = tree.node(dir_id).map(|n| n.parent).unwrap_or(NO_NODE);
+    if parent_id == NO_NODE {
+        return false;
+    }
+
+    match name_low {
+        "target" => {
+            parent_has_any_child(tree, parent_id, &["cargo.toml", "pom.xml", "build.gradle"])
+                || dir_has_any_child(tree, dir_id, &["debug", "release", "cachedir.tag"])
+        }
+        "library" => {
+            parent_has_any_child(tree, parent_id, &["assets"])
+                && parent_has_any_child(tree, parent_id, &["projectsettings"])
+        }
+        "intermediate" | "deriveddatacache" => {
+            parent_has_any_child(tree, parent_id, &["content", "source"])
+                || tree
+                    .children(parent_id)
+                    .any(|c| tree.node_name(c).to_ascii_lowercase().ends_with(".uproject"))
+        }
+        "obj" => tree.children(parent_id).any(|c| {
+            let n = tree.node_name(c).to_ascii_lowercase();
+            n.ends_with(".csproj") || n.ends_with(".sln") || n.ends_with(".vcxproj")
+        }),
+        _ => false,
+    }
+}
+
+fn parent_has_any_child(tree: &FsTree, parent_id: NodeId, names_low: &[&str]) -> bool {
+    tree.children(parent_id).any(|c| {
+        let cname = tree.node_name(c).to_ascii_lowercase();
+        names_low.contains(&cname.as_str())
+    })
+}
+
+fn dir_has_any_child(tree: &FsTree, dir_id: NodeId, names_low: &[&str]) -> bool {
+    parent_has_any_child(tree, dir_id, names_low)
 }
 
 fn is_media_ext(ext: &str) -> bool {

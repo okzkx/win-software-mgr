@@ -4,14 +4,18 @@
 //! 并内置路径级内存缓存，与 PE 版本资源融合为统一的软件身份 DNA。
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use crate::format::normalize_path_ref;
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::format::{normalize_path_key, normalize_path_ref};
+use crate::fs_tree::default_cache_dir;
 use crate::scanner::shortcut_pe::read_pe_version_info;
 
 /// 融合 Authenticode 数字签名与 PE 版本资源的统一软件身份 DNA
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoftwareDna {
     pub product_name: Option<String>,
     pub company_name: Option<String>,
@@ -89,6 +93,155 @@ pub fn extract_software_dna(path: &Path) -> SoftwareDna {
             ..SoftwareDna::default()
         },
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedDnaEntry {
+    modified_secs: i64,
+    file_size: u64,
+    dna: SoftwareDna,
+}
+
+#[derive(Debug, Default)]
+struct DnaCacheState {
+    loaded_from_disk: bool,
+    entries: HashMap<String, CachedDnaEntry>,
+}
+
+static DNA_CACHE: OnceLock<Mutex<DnaCacheState>> = OnceLock::new();
+
+fn dna_cache() -> &'static Mutex<DnaCacheState> {
+    DNA_CACHE.get_or_init(|| Mutex::new(DnaCacheState::default()))
+}
+
+fn dna_cache_file_path() -> PathBuf {
+    default_cache_dir().join("software_dna_v1.json")
+}
+
+fn ensure_dna_cache_loaded(state: &mut DnaCacheState) {
+    if state.loaded_from_disk {
+        return;
+    }
+    state.loaded_from_disk = true;
+    let path = dna_cache_file_path();
+    if let Ok(raw) = std::fs::read_to_string(path)
+        && let Ok(parsed) = serde_json::from_str::<HashMap<String, CachedDnaEntry>>(&raw)
+    {
+        state.entries = parsed;
+    }
+}
+
+fn save_dna_cache_to_disk(entries: &HashMap<String, CachedDnaEntry>) {
+    let path = dna_cache_file_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(json) = serde_json::to_string(entries) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, json.as_bytes()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path).or_else(|_| {
+            let _ = std::fs::remove_file(&path);
+            std::fs::rename(&tmp, &path)
+        });
+    }
+}
+
+/// 批量并发去重提取软件身份 DNA，并复用本地路径级 `(mtime, size)` 缓存（命中时零读盘 IO）
+pub fn extract_software_dna_batch(
+    requests: &[(String, PathBuf, i64, u64)],
+) -> HashMap<String, SoftwareDna> {
+    if requests.is_empty() {
+        return HashMap::new();
+    }
+
+    // 1. 按规范化路径去重
+    let mut unique: HashMap<String, (PathBuf, i64, u64)> = HashMap::with_capacity(requests.len());
+    for (raw_key, path, mtime, size) in requests {
+        let key = normalize_path_key(raw_key);
+        if !key.is_empty() {
+            unique
+                .entry(key)
+                .or_insert_with(|| (path.clone(), *mtime, *size));
+        }
+    }
+
+    let mut results: HashMap<String, SoftwareDna> = HashMap::with_capacity(unique.len());
+    let mut misses: Vec<(String, PathBuf, i64, u64)> = Vec::new();
+
+    // 2. 查询内存 + 本地磁盘缓存
+    if let Ok(mut cache) = dna_cache().lock() {
+        ensure_dna_cache_loaded(&mut cache);
+        for (key, (path, mtime, size)) in unique {
+            if let Some(entry) = cache.entries.get(&key)
+                && entry.modified_secs == mtime
+                && entry.file_size == size
+                && (mtime != 0 || size != 0)
+            {
+                results.insert(key, entry.dna.clone());
+                continue;
+            }
+            misses.push((key, path, mtime, size));
+        }
+    } else {
+        for (key, (path, mtime, size)) in unique {
+            misses.push((key, path, mtime, size));
+        }
+    }
+
+    if misses.is_empty() {
+        return results;
+    }
+
+    // 3. 并发提取未命中的真实文件 DNA（过滤掉模拟树中的虚拟路径，避免无效磁盘 IO）
+    let computed: Vec<(String, i64, u64, SoftwareDna, bool)> = misses
+        .into_par_iter()
+        .map(|(key, path, mtime, size)| {
+            if path.is_file() {
+                let dna = extract_software_dna(&path);
+                (key, mtime, size, dna, true)
+            } else {
+                (key, mtime, size, SoftwareDna::default(), false)
+            }
+        })
+        .collect();
+
+    // 4. 写回缓存并按需落盘
+    let mut dirty = false;
+    let mut snapshot_for_disk: Option<HashMap<String, CachedDnaEntry>> = None;
+    if let Ok(mut cache) = dna_cache().lock() {
+        if cache.entries.len() > 16_384 {
+            cache.entries.clear();
+        }
+        for (key, mtime, size, dna, is_real_file) in computed {
+            if is_real_file && (mtime != 0 || size != 0) {
+                cache.entries.insert(
+                    key.clone(),
+                    CachedDnaEntry {
+                        modified_secs: mtime,
+                        file_size: size,
+                        dna: dna.clone(),
+                    },
+                );
+                dirty = true;
+            }
+            results.insert(key, dna);
+        }
+        if dirty {
+            snapshot_for_disk = Some(cache.entries.clone());
+        }
+    } else {
+        for (key, _, _, dna, _) in computed {
+            results.insert(key, dna);
+        }
+    }
+
+    if let Some(entries) = snapshot_for_disk {
+        save_dna_cache_to_disk(&entries);
+    }
+
+    results
 }
 
 #[cfg(target_os = "windows")]

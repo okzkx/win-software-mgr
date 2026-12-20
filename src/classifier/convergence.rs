@@ -2,7 +2,7 @@
 //! 与 4.1 的自下而上数字签名/结构指纹/目录边界在中间层正式交汇，产出全盘守恒的归属图。
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +19,7 @@ use crate::model::{
     UserRules,
 };
 use crate::scanner::anchors::{AuthorityAnchorSet, AuthorityAnchorSource};
-use crate::scanner::authenticode::extract_software_dna;
+use crate::scanner::authenticode::extract_software_dna_batch;
 use crate::scanner::portable_git::looks_like_installer_filename;
 
 /// 归属图中的去重决策条目标识（每节点只存 4 字节 u32 索引，百万节点仅占 ~4 MB 内存）
@@ -462,6 +462,23 @@ pub fn converge_volume_tree(
     let mut promoted_portable_apps = 0usize;
     let mut promoted_paths: HashSet<String> = HashSet::new();
 
+    // 预批量并发提取所有合法便携应用候选目录的主 exe 软件 DNA（去重 + 本地缓存，避免主循环串行 IO）
+    let mut dna_requests: Vec<(String, PathBuf, i64, u64)> = Vec::new();
+    for root_id in boundaries.single_app_roots() {
+        let dir_norm = normalize_path_key(&tree.full_path(root_id));
+        if is_disallowed_portable_promotion_path(&dir_norm)
+            || anchors.by_path.contains_key(&dir_norm)
+            || app_idx_by_install_dir.contains_key(&dir_norm)
+        {
+            continue;
+        }
+        if let Some((exe_path, mtime, size)) = find_exe_child_info(&tree, root_id) {
+            let exe_norm = normalize_path_key(&exe_path);
+            dna_requests.push((exe_norm, PathBuf::from(exe_path), mtime, size));
+        }
+    }
+    let prefetched_dna = extract_software_dna_batch(&dna_requests);
+
     // 预构造：检查根目录本身是否被更高层用户规则（祖先路径）覆盖
     let root_norm = normalize_path_key(&tree.root_path);
     if let Some((rule_dec, depth)) = match_ancestor_user_rule(&root_norm, rules, apps, &app_idx_by_id)
@@ -635,17 +652,18 @@ pub fn converge_volume_tree(
         if node.is_dir()
             && boundaries.kind_of(node_id) == Some(DirectoryBoundaryKind::SingleAppRoot)
             && let (Some(full_path), Some(norm)) = (full_path_opt.as_deref(), norm_path_opt.as_deref())
+            && !is_disallowed_portable_promotion_path(norm)
             && !promoted_paths.contains(norm)
         {
             promoted_paths.insert(norm.to_string());
             let dir_name = tree.node_name(node_id).to_string();
             let fp_opt = boundaries.fingerprint_of(node_id);
 
-            // 若目录内存在主 .exe 则离线提取数字签名与 PE 元数据融合为软件 DNA
-            let primary_exe = find_exe_child_path(&tree, node_id);
+            // 从并发预取缓存中 O(1) 读取主 .exe 的数字签名与 PE 元数据
+            let primary_exe = find_exe_child_info(&tree, node_id).map(|(p, _, _)| p);
             let dna = primary_exe
                 .as_deref()
-                .map(|p| extract_software_dna(Path::new(p)))
+                .and_then(|p| prefetched_dna.get(&normalize_path_key(p)).cloned())
                 .unwrap_or_default();
 
             let display_name = dna
@@ -933,7 +951,25 @@ fn match_known_alias_or_token(dir_name_low: &str, apps: &[AppRecord]) -> Option<
     })
 }
 
-fn find_exe_child_path(tree: &FsTree, dir_id: NodeId) -> Option<String> {
+fn is_disallowed_portable_promotion_path(norm: &str) -> bool {
+    let wrapped = format!(r"{norm}\");
+    wrapped.contains(r"\$recycle.bin\")
+        || wrapped.contains(r"\windows\")
+        || wrapped.contains(r"\appdata\")
+        || wrapped.contains(r"\programdata\")
+        || wrapped.contains(r"\temp\")
+        || wrapped.contains(r"\tmp\")
+        || wrapped.contains(r"\target\")
+        || wrapped.contains(r"\node_modules\")
+        || wrapped.contains(r"\.venv\")
+        || wrapped.contains(r"\venv\")
+        || wrapped.contains(r"\__pycache__\")
+        || wrapped.contains(r"\.git\")
+        || wrapped.contains(r"\deps\")
+        || wrapped.contains(r"\obj\")
+}
+
+fn find_exe_child_info(tree: &FsTree, dir_id: NodeId) -> Option<(String, i64, u64)> {
     // 优先直接子节点中的非安装器 .exe，其次查一层 bin/x64 子目录
     for child in tree.children(dir_id) {
         let Some(cn) = tree.node(child) else {
@@ -944,7 +980,7 @@ fn find_exe_child_path(tree: &FsTree, dir_id: NodeId) -> Option<String> {
             && cname.to_ascii_lowercase().ends_with(".exe")
             && !looks_like_installer_filename(cname)
         {
-            return Some(tree.full_path(child));
+            return Some((tree.full_path(child), cn.modified_unix, cn.own_size));
         }
     }
     for child in tree.children(dir_id) {
@@ -961,7 +997,7 @@ fn find_exe_child_path(tree: &FsTree, dir_id: NodeId) -> Option<String> {
                     && gname.to_ascii_lowercase().ends_with(".exe")
                     && !looks_like_installer_filename(gname)
                 {
-                    return Some(tree.full_path(grand));
+                    return Some((tree.full_path(grand), gn.modified_unix, gn.own_size));
                 }
             }
         }
