@@ -8,12 +8,14 @@ pub mod tools_catalog;
 pub mod tools_cleanup;
 pub mod tools_organize;
 pub mod tools_readonly;
+pub mod tools_ui;
 
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+pub use protocol::McpAppRuntimeConfig;
 pub use server::McpServer;
 pub use session::McpSession;
 
@@ -37,16 +39,24 @@ pub fn build_mcp_config_snippet(exe_path: &Path) -> Value {
 
 /// 以标准 stdio 模式运行 MCP 服务器，直到标准输入关闭（EOF）优雅退出
 pub fn run_stdio_server(catalog_dir_override: Option<PathBuf>) -> io::Result<()> {
-    let session = match catalog_dir_override {
+    run_stdio_server_with_config(McpAppRuntimeConfig {
+        catalog_dir: catalog_dir_override,
+        ..Default::default()
+    })
+}
+
+/// 按完整 SEP-1865 / CLI 配置运行标准 stdio MCP 服务器（同时支持 AI 治理工具与 app-platform / AGY 右侧内嵌）
+pub fn run_stdio_server_with_config(cfg: McpAppRuntimeConfig) -> io::Result<()> {
+    let session = match cfg.catalog_dir.clone() {
         Some(dir) => {
             let cache_dir = dir.join("cache");
             McpSession::new_with_dirs(dir, cache_dir)
         }
         None => McpSession::new_default(),
     };
-    let mut server = McpServer::new(session);
+    let mut server = McpServer::new_with_config(session, cfg);
     eprintln!(
-        "[WinAtlas MCP] 服务已启动（stdio 模式，版本 {}）",
+        "[WinAtlas MCP] 服务已启动（stdio + SEP-1865 MCP App 模式，版本 {}）",
         env!("CARGO_PKG_VERSION")
     );
     let stdin = io::stdin();
@@ -966,7 +976,10 @@ mod tests {
         };
 
         let r_list = send(&mut server, "resources/list", json!({}));
-        assert_eq!(r_list["resources"].as_array().unwrap().len(), 2);
+        let resources = r_list["resources"].as_array().unwrap();
+        assert_eq!(resources.len(), 3);
+        assert_eq!(resources[0]["uri"], "ui://winatlas/app.html");
+        assert_eq!(resources[0]["mimeType"], "text/html;profile=mcp-app");
 
         let policy = send(
             &mut server,

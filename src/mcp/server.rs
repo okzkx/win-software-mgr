@@ -5,8 +5,8 @@ use std::io::{BufRead, Write};
 use serde_json::{Value, json};
 
 use crate::mcp::protocol::{
-    JsonRpcRequest, JsonRpcResponse, ToolCallResult, ToolDefinition, error_codes,
-    negotiate_protocol_version,
+    JsonRpcRequest, JsonRpcResponse, McpAppRuntimeConfig, ToolCallResult, ToolDefinition,
+    error_codes, negotiate_protocol_version,
 };
 use crate::mcp::resources_prompts;
 use crate::mcp::session::McpSession;
@@ -16,17 +16,37 @@ use crate::mcp::tools_organize::{dispatch_organize_tool, organize_tool_definitio
 use crate::mcp::tools_readonly::{
     dispatch_readonly_tool_with_progress, readonly_tool_definitions,
 };
+use crate::mcp::tools_ui::{dispatch_ui_tool, ui_tool_definitions_json};
+use crate::service::WinAtlasService;
 
-/// MCP 服务器实例（持有会话状态与工具路由，可绑定真实 stdio 或内存缓冲进行测试）
+/// MCP 服务器实例（同时承载既有 22 个 AI 磁盘治理工具与 SEP-1865 MCP App 内嵌 UI 桥接服务）
 pub struct McpServer {
     session: McpSession,
+    ui_service: WinAtlasService,
+    app_cfg: McpAppRuntimeConfig,
     initialized: bool,
 }
 
 impl McpServer {
     pub fn new(session: McpSession) -> Self {
+        Self::new_with_config(session, McpAppRuntimeConfig::default())
+    }
+
+    pub fn new_with_config(session: McpSession, app_cfg: McpAppRuntimeConfig) -> Self {
+        let prefs_dir = app_cfg
+            .data_dir
+            .clone()
+            .or_else(|| Some(session.catalog_dir().join("mcp-prefs")));
+        let ui_service = WinAtlasService::new(
+            Some(session.catalog_dir().to_path_buf()),
+            Some(session.cache_dir().to_path_buf()),
+            prefs_dir,
+        )
+        .expect("初始化 WinAtlas MCP UI 服务门面失败");
         Self {
             session,
+            ui_service,
+            app_cfg,
             initialized: false,
         }
     }
@@ -43,13 +63,28 @@ impl McpServer {
         &mut self.session
     }
 
-    /// 返回当前已注册的全部 MCP 工具定义
+    pub fn ui_service(&self) -> &WinAtlasService {
+        &self.ui_service
+    }
+
+    /// 返回既有 22 个 AI 磁盘治理工具定义
     pub fn list_tools(&self) -> Vec<ToolDefinition> {
         let mut tools = readonly_tool_definitions();
         tools.extend(catalog_tool_definitions());
         tools.extend(organize_tool_definitions());
         tools.extend(cleanup_tool_definitions());
         tools
+    }
+
+    /// 返回合并后的全部工具清单 JSON（既有 22 个 AI 工具 + SEP-1865 `open_winatlas` 与 `wa_ui_*` 应用内桥接工具）
+    pub fn list_tools_json(&self) -> Vec<Value> {
+        let mut out: Vec<Value> = self
+            .list_tools()
+            .into_iter()
+            .filter_map(|t| serde_json::to_value(t).ok())
+            .collect();
+        out.extend(ui_tool_definitions_json());
+        out
     }
 
     /// 按行读取 JSON-RPC 2.0 请求并将响应逐行写入 `writer`；遇到 EOF 时优雅退出。
@@ -140,7 +175,7 @@ impl McpServer {
             "initialize" => self.handle_initialize(id, params),
             "ping" => JsonRpcResponse::ok(id, json!({})),
             "tools/list" => {
-                let tools = self.list_tools();
+                let tools = self.list_tools_json();
                 JsonRpcResponse::ok(id, json!({ "tools": tools }))
             }
             "tools/call" => self.handle_tools_call(id, params, writer),
@@ -250,6 +285,10 @@ impl McpServer {
             }
         };
 
+        if let Some(ui_val) = dispatch_ui_tool(&self.ui_service, name, &args) {
+            return JsonRpcResponse::ok(id, ui_val);
+        }
+
         match self.dispatch_tool(name, &args, &mut on_progress) {
             Some(result) => JsonRpcResponse::ok(id, result.to_mcp_value()),
             None => JsonRpcResponse::err(
@@ -274,7 +313,7 @@ impl McpServer {
                 None,
             );
         };
-        match resources_prompts::read_resource(&self.session, uri) {
+        match resources_prompts::read_resource_with_config(&self.session, &self.app_cfg, uri) {
             Ok(val) => JsonRpcResponse::ok(id, val),
             Err(msg) => JsonRpcResponse::err(id, error_codes::INVALID_PARAMS, msg, None),
         }

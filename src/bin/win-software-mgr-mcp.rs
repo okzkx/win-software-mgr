@@ -46,9 +46,16 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // 默认或显式 --mcp：进入标准 stdio MCP 服务模式
-    let catalog_dir = extract_arg_value(&args, "--catalog-dir").map(PathBuf::from);
-    if let Err(err) = win_software_mgr::mcp::run_stdio_server(catalog_dir) {
+    // 默认或显式 --mcp：进入标准 stdio MCP + SEP-1865 MCP App 服务模式
+    let cfg = win_software_mgr::mcp::McpAppRuntimeConfig {
+        plugin_root: extract_arg_value(&args, "--plugin-root").map(PathBuf::from),
+        data_dir: extract_arg_value(&args, "--data_dir")
+            .or_else(|| extract_arg_value(&args, "--data-dir"))
+            .map(PathBuf::from),
+        catalog_dir: extract_arg_value(&args, "--catalog-dir").map(PathBuf::from),
+        app_html_override: extract_arg_value(&args, "--app-html").map(PathBuf::from),
+    };
+    if let Err(err) = win_software_mgr::mcp::run_stdio_server_with_config(cfg) {
         eprintln!("[WinAtlas MCP] 服务异常退出: {err}");
         return ExitCode::FAILURE;
     }
