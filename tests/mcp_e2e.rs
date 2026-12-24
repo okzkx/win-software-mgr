@@ -21,7 +21,7 @@ struct McpChildClient {
 
 impl McpChildClient {
     fn spawn(catalog_dir: &std::path::Path) -> Self {
-        let bin = env!("CARGO_BIN_EXE_win-software-mgr");
+        let bin = env!("CARGO_BIN_EXE_win-software-mgr-mcp");
         let mut child = Command::new(bin)
             .args(["--mcp", "--catalog-dir"])
             .arg(catalog_dir)
@@ -29,7 +29,7 @@ impl McpChildClient {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("启动 win-software-mgr --mcp 子进程失败");
+            .expect("启动 win-software-mgr-mcp --mcp 子进程失败");
 
         let stdin = child.stdin.take().expect("获取子进程 stdin 失败");
         let stdout = BufReader::new(child.stdout.take().expect("获取子进程 stdout 失败"));
@@ -404,7 +404,7 @@ fn real_mcp_subprocess_runs_full_governance_lifecycle_and_exits_cleanly() {
 
 #[test]
 fn real_binary_mcp_config_snippet_outputs_valid_json() {
-    let bin = env!("CARGO_BIN_EXE_win-software-mgr");
+    let bin = env!("CARGO_BIN_EXE_win-software-mgr-mcp");
     let output = Command::new(bin)
         .arg("--mcp-config-snippet")
         .output()
@@ -416,5 +416,5 @@ fn real_binary_mcp_config_snippet_outputs_valid_json() {
     let cmd = parsed["mcpServers"]["winatlas"]["command"]
         .as_str()
         .unwrap();
-    assert!(cmd.ends_with("win-software-mgr.exe"));
+    assert!(cmd.ends_with("win-software-mgr-mcp.exe"));
 }
