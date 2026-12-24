@@ -1,0 +1,45 @@
+{
+  "name": "win-software-mgr-ui",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "WinAtlas（视界清册）Windows 应用与全盘文件归属管理工作台前端（Tauri v2 + SEP-1865 MCP App 双宿复用）",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:agy": "vite build --config vite.agy.config.ts",
+    "build:all": "npm run build && npm run build:agy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check:arch": "node scripts/check-arch.mjs",
+    "build:release": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1",
+    "build:release:force": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Force",
+    "build:release:check": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -CheckOnly",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@modelcontextprotocol/ext-apps": "^2.2.0",
+    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/plugin-dialog": "^2.2.2",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.0",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "jsdom": "^26.1.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^3.1.4"
+  }
+}
