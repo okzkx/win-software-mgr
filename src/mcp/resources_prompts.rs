@@ -4,15 +4,27 @@ use serde_json::{Value, json};
 
 use crate::format::format_bytes;
 use crate::fs_tree::list_local_fixed_drives;
+use crate::mcp::protocol::{
+    APP_RESOURCE_MIME, APP_RESOURCE_URI, McpAppRuntimeConfig, resolve_and_read_app_html,
+};
 use crate::mcp::session::McpSession;
 
 pub const URI_SAFETY_POLICY: &str = "winatlas://guide/safety-policy";
 pub const URI_STATUS_SUMMARY: &str = "winatlas://status/summary";
 
-/// 返回全部只读资源元数据（`resources/list`）
+/// 返回全部只读资源元数据（`resources/list`，首位暴露 SEP-1865 `ui://winatlas/app.html` 供 app-platform / AGY 宿主自动发现）
 pub fn list_resources() -> Value {
     json!({
         "resources": [
+            {
+                "uri": APP_RESOURCE_URI,
+                "name": "WinAtlas（视界清册）工作台 UI",
+                "description": "Self-contained interactive Windows software & full-disk file attribution workbench for app-platform and Antigravity MCP Apps.",
+                "mimeType": APP_RESOURCE_MIME,
+                "_meta": {
+                    "ui": { "prefersBorder": false }
+                }
+            },
             {
                 "uri": URI_SAFETY_POLICY,
                 "name": "WinAtlas 安全治理红线与两阶段确认政策",
@@ -29,9 +41,33 @@ pub fn list_resources() -> Value {
     })
 }
 
-/// 读取指定 URI 资源内容（`resources/read`）
+/// 读取指定 URI 资源内容（兼容既有调用）
 pub fn read_resource(session: &McpSession, uri: &str) -> Result<Value, String> {
+    read_resource_with_config(session, &McpAppRuntimeConfig::default(), uri)
+}
+
+/// 读取指定 URI 资源内容（支持 SEP-1865 `ui://winatlas/app.html` 与既有治理资源）
+pub fn read_resource_with_config(
+    session: &McpSession,
+    cfg: &McpAppRuntimeConfig,
+    uri: &str,
+) -> Result<Value, String> {
     match uri {
+        APP_RESOURCE_URI => {
+            let html = resolve_and_read_app_html(cfg).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "contents": [
+                    {
+                        "uri": APP_RESOURCE_URI,
+                        "mimeType": APP_RESOURCE_MIME,
+                        "text": html,
+                        "_meta": {
+                            "ui": { "prefersBorder": false }
+                        }
+                    }
+                ]
+            }))
+        }
         URI_SAFETY_POLICY => Ok(json!({
             "contents": [
                 {

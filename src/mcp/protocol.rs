@@ -1,13 +1,115 @@
-//! MCP JSON-RPC 2.0 协议类型与编解码定义（严格面向本机 stdio 通信）。
+//! MCP JSON-RPC 2.0 协议类型、SEP-1865 MCP App 常量与 `ui://winatlas/app.html` 安全读取器。
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// 默认协议版本（广泛兼容 Agy、Claude Desktop、Cursor 等客户端）
+/// 默认协议版本（广泛兼容 Agy、app-platform、Claude Desktop、Cursor 等客户端）
 pub const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 
 /// 服务端支持的 MCP 协议版本列表
-pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
+    &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-21"];
+
+/// SEP-1865 单文件 UI 资源 URI
+pub const APP_RESOURCE_URI: &str = "ui://winatlas/app.html";
+/// SEP-1865 MCP App MIME 类型
+pub const APP_RESOURCE_MIME: &str = "text/html;profile=mcp-app";
+/// app-platform 与 Antigravity 宿主允许的单文件 HTML 体积上限（10 MiB）
+pub const MAX_APP_HTML_BYTES: usize = 10 * 1024 * 1024;
+/// 支持热更新或测试覆盖前端单文件的环境变量名
+pub const ENV_APP_HTML: &str = "WINATLAS_APP_HTML";
+
+/// MCP Server 运行期路径配置（支持 `--plugin-root`、`--data_dir`、`--catalog-dir`、`--app-html`）
+#[derive(Debug, Clone, Default)]
+pub struct McpAppRuntimeConfig {
+    pub plugin_root: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
+    pub catalog_dir: Option<PathBuf>,
+    pub app_html_override: Option<PathBuf>,
+}
+
+/// 解析单文件 UI 资源路径（优先 `WINATLAS_APP_HTML` -> `--app-html` -> `<plugin_root>/dist/agy-app.html` -> 可执行文件祖先目录 -> 当前工作目录 -> 源码目录）
+pub fn resolve_app_html_path(cfg: &McpAppRuntimeConfig) -> Result<PathBuf> {
+    if let Ok(env_val) = std::env::var(ENV_APP_HTML) {
+        let trimmed = env_val.trim();
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed));
+        }
+    }
+    if let Some(ref explicit) = cfg.app_html_override {
+        return Ok(explicit.clone());
+    }
+    if let Some(ref root) = cfg.plugin_root {
+        let candidate = root.join("dist").join("agy-app.html");
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors().skip(1).take(5) {
+            let candidate = ancestor.join("dist").join("agy-app.html");
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let candidate = cwd.join("dist").join("agy-app.html");
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    let manifest_candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("dist")
+        .join("agy-app.html");
+    if manifest_candidate.is_file() {
+        return Ok(manifest_candidate);
+    }
+
+    bail!(
+        "未找到单文件内嵌界面 dist/agy-app.html（请先执行 `npm run build:agy` 或设置环境变量 {ENV_APP_HTML}）"
+    )
+}
+
+/// 读取并校验单文件 HTML：必须存在、非空、合法 UTF-8 且严格不超过 10 MiB
+pub fn read_validated_app_html(path: &Path) -> Result<String> {
+    if !path.is_file() {
+        bail!("单文件界面不存在：{}", path.display());
+    }
+    let meta = fs::metadata(path)
+        .with_context(|| format!("读取单文件界面元信息失败：{}", path.display()))?;
+    let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+    if len == 0 {
+        bail!("单文件界面为空：{}", path.display());
+    }
+    if len > MAX_APP_HTML_BYTES {
+        bail!(
+            "单文件界面体积超限（{} bytes > 上限 {} bytes）",
+            len,
+            MAX_APP_HTML_BYTES
+        );
+    }
+    let bytes = fs::read(path)
+        .with_context(|| format!("读取单文件界面失败：{}", path.display()))?;
+    if bytes.is_empty() || bytes.len() > MAX_APP_HTML_BYTES {
+        bail!("单文件界面体积异常：{} bytes", bytes.len());
+    }
+    let text = String::from_utf8(bytes)
+        .with_context(|| format!("单文件界面不是合法 UTF-8：{}", path.display()))?;
+    if text.trim().is_empty() {
+        bail!("单文件界面正文为空：{}", path.display());
+    }
+    Ok(text)
+}
+
+pub fn resolve_and_read_app_html(cfg: &McpAppRuntimeConfig) -> Result<String> {
+    let path = resolve_app_html_path(cfg)?;
+    read_validated_app_html(&path)
+}
 
 /// JSON-RPC 2.0 标准错误码
 pub mod error_codes {
@@ -191,4 +293,27 @@ pub fn negotiate_protocol_version(requested: Option<&str>) -> String {
         return ver.to_string();
     }
     DEFAULT_PROTOCOL_VERSION.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn validates_app_html_non_empty_and_10mib_limit() {
+        let tmp = TempDir::new().unwrap();
+
+        let empty = tmp.path().join("empty.html");
+        fs::write(&empty, b"").unwrap();
+        assert!(read_validated_app_html(&empty).is_err());
+
+        let ok = tmp.path().join("ok.html");
+        fs::write(&ok, b"<!doctype html><html><body>WINATLAS_OK</body></html>").unwrap();
+        assert!(read_validated_app_html(&ok).unwrap().contains("WINATLAS_OK"));
+
+        let huge = tmp.path().join("huge.html");
+        fs::write(&huge, vec![b'x'; MAX_APP_HTML_BYTES + 1]).unwrap();
+        assert!(read_validated_app_html(&huge).unwrap_err().to_string().contains("超限"));
+    }
 }
