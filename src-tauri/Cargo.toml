@@ -1,0 +1,27 @@
+[package]
+name = "win-software-mgr-desktop"
+version = "0.2.0"
+edition = "2024"
+description = "WinAtlas（视界清册）Tauri v2 无边框桌面薄壳"
+
+[lib]
+name = "win_software_mgr_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "win-software-mgr"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+win-software-mgr = { path = ".." }
+
+[features]
+# 生产正式版启用以将 dist/ 内嵌至可执行文件（无需外部 Vite 开发服务）
+custom-protocol = ["tauri/custom-protocol"]
