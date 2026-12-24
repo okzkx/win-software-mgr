@@ -1,21 +1,21 @@
+[workspace]
+members = [".", "src-tauri"]
+resolver = "2"
+
 [package]
 name = "win-software-mgr"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "Windows 个人应用与文件归属管理桌面工具（Rust + GPUI + Git 快照）"
+description = "WinAtlas（视界清册）纯 Rust 业务核心库与无头 MCP/CLI 引擎（零 GPUI / 零 Tauri 耦合）"
 
 [dependencies]
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
-gpui = "0.3.0"
-gpui_platform = "0.3.0"
 rayon = "1.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-thiserror = "2"
 toml = "0.8"
-unicode-segmentation = "1.10"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [
@@ -31,3 +31,9 @@ windows = { version = "0.62", features = [
 
 [dev-dependencies]
 tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

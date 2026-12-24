@@ -1,6 +1,14 @@
 /target/
+/src-tauri/target/
+/src-tauri/gen/schemas/
+/node_modules/
+/ui/node_modules/
+/dist/
+/dist-mcp/
 *.pdb
 *.log
+*.old
+*.old.*
 nul
 .DS_Store
 Thumbs.db
