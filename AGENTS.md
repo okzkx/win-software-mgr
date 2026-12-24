@@ -1,15 +1,26 @@
 # AGENTS.md
 
-本项目 `win-software-mgr`（视界清册 / WinAtlas）是一个基于 Rust、GPUI 与 Git 的 Windows 个人应用与文件归属管理桌面工具。
+本项目 `win-software-mgr`（视界清册 / WinAtlas）是一个基于 **纯 Rust 核心 + Tauri v2 + React/TypeScript + Git** 的 Windows 个人应用与全盘文件归属管理双宿工作台（同时支持独立无边框桌面应用与 `app-platform` / Antigravity SEP-1865 MCP App 原生右侧直显）。
 
-## 工程定位
-- 扫描 Windows 上通过安装程序、商店、便携解压、下载目录或 Git 克隆引入的应用与文件。
-- 以**功能领域**为单位归类全部应用，并将磁盘上的安装目录、用户数据、缓存、快捷方式与安装包准确归属到对应应用。
-- 对不属于任何已安装应用的残留目录、源码/Git 仓库、文档、影音素材、安装包、缓存等文件进行合理分类与可追踪管理。
-- 通过本地 Git 仓库持久化分类规则、自定义扫描范围与历史扫描快照，支持跨时间对比变更。
+## 工程定位与双宿分层
+- **根纯 Rust 业务核心库（`src/`）**：严禁引入任何 `tauri::*` 或 GUI 框架依赖（由 `scripts/check-arch.mjs` 守卫）。聚合多源软件权威锚点扫描、百万级紧凑目录树、双向交汇 0 B 字节守恒归属引擎、开发缓存/重复大户/回收站专项体检、Git 快照清册、两阶段安全整理与回收站清理、私有偏好 `src/prefs.rs`、统一业务门面 `src/service/` 以及无头 SEP-1865 + AI 磁盘治理 MCP 服务端 `src/bin/win-software-mgr-mcp.rs`。
+- **桌面薄壳（`src-tauri/`）**：Tauri v2 无边框窗口壳（`decorations: false` + `shadow: true`），仅负责多屏边界与 80%–150% 原生缩放恢复、窗口生命周期和 `spawn_blocking` 薄命令转发。
+- **双宿复用前端（`ui/`）**：React 19 + TypeScript，默认暖纸浮卡浅色主题（支持羊皮纸与深色），双入口 `ui/index.html`（桌面端）与 `ui/agy-app.html`（单文件 `dist/agy-app.html`，`< 10 MiB`）100% 复用同一套组件与 `.wa-root` 双轨变量样式，跨端通信收口在 `ui/src/transport/` 与 `ui/src/host/`。
 
-## 协作约束
-- 本地工具链使用 `rust-toolchain.toml` 指定的 `stable-x86_64-pc-windows-msvc`。
+## 协作与安全约束
+- 本地工具链使用 `rust-toolchain.toml` 指定的 `stable-x86_64-pc-windows-msvc` 与 Node.js `20+`。
 - 扫描文件系统时必须跳过 Windows 重解析点/目录联接（Reparse Point / Junction），防止循环遍历与重复统计容量。
-- 不得未经用户显式操作删除磁盘上的个人文件；所有分类覆盖与快照提交只作用于应用独立的数据目录。
-- `.agents/docs/` 存放背景设计与排查结论，`.agents/rules/` 存放项目约束，`.agents/skills/` 存放项目专用流程。
+- 严禁未经用户显式确认删除磁盘上的个人文件；所有清理必须走两阶段预览确认且仅调用 Windows Shell 移入回收站，并写入本地 Git 审计日志（绝不自动 `git push`）。
+- 桌面端私有偏好仅落 `%LOCALAPPDATA%\WinAtlas\desktop`，MCP 插件端仅落 `--data_dir`，绝不向用户业务目录写私有工具状态。
+- `.agents/steps/` 存放 `agy-steps/v1` 开发步骤路线图与施工记录，`.agents/docs/` 存放背景设计与排查结论。
+
+## 权威验证命令
+```powershell
+npm run check:arch
+npm run typecheck
+npm run test
+npm run build:all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+npm run build:release
+```

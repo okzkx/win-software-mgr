@@ -1236,6 +1236,13 @@
   gap: 8px;
 }
 
+.wa-root .wa-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 18, 24, 0.36);
+  z-index: 12;
+}
+
 /* 响应式保护（兼容 130% 高缩放、app-platform 右侧分屏与 AGY 480px 窄栏） */
 @media (max-width: 1120px) {
   .wa-root .wa-brand-sub,
@@ -1250,7 +1257,53 @@
   }
 }
 
+@media (max-width: 860px) {
+  .wa-root .wa-sidebar {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 15;
+    max-width: min(280px, 84vw);
+    box-shadow: var(--shadow-pop);
+  }
+  .wa-root .wa-inspector {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    z-index: 15;
+    max-width: min(360px, 92vw);
+    box-shadow: var(--shadow-pop);
+  }
+  .wa-root .wa-resizer {
+    display: none;
+  }
+}
+
 @media (max-width: 780px) {
+  .wa-root .wa-topbar {
+    gap: 6px;
+    padding: 0 8px;
+  }
+  .wa-root .wa-topbar-left {
+    flex: 0 0 auto;
+  }
+  .wa-root .wa-brand,
+  .wa-root .wa-hide-sm {
+    display: none;
+  }
+  .wa-root .wa-topic-tabs {
+    scrollbar-width: none;
+  }
+  .wa-root .wa-topic-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .wa-root .wa-topic-tab {
+    padding: 0 7px;
+    gap: 4px;
+    font-size: 11.5px;
+  }
   .wa-root .wa-settings-body {
     flex-direction: column;
   }
@@ -1265,10 +1318,26 @@
   .wa-root .wa-theme-grid {
     grid-template-columns: 1fr;
   }
-  .wa-root .wa-hide-sm {
-    display: none;
-  }
   .wa-root .wa-kpi-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .wa-root .wa-hide-xs {
+    display: none;
+  }
+  .wa-root .wa-attr-bar {
+    padding: 6px 10px;
+  }
+  .wa-root .wa-scroll-pane {
+    padding: 10px;
+    gap: 10px;
+  }
+  .wa-root .wa-pane-header {
+    padding: 10px 12px;
+  }
+  .wa-root .wa-list-scroll {
+    padding: 8px 10px 14px;
   }
 }

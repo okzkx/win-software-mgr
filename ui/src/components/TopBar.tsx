@@ -90,7 +90,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <IconSidebar size={14} />
         </button>
 
-        <div style={{ display: 'inline-flex', gap: 2 }} data-tauri-drag-region={dragOff}>
+        <div className="wa-hide-sm" style={{ display: 'inline-flex', gap: 2 }} data-tauri-drag-region={dragOff}>
           <button
             type="button"
             className="wa-icon-btn"
@@ -159,7 +159,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           title="重新扫描本机应用与全盘归属 (Ctrl+R)"
         >
           <IconRefresh size={12} />
-          <span>{isScanning ? '扫描中…' : '重新扫描'}</span>
+          <span className="wa-hide-xs">{isScanning ? '扫描中…' : '重新扫描'}</span>
         </button>
 
         <button
