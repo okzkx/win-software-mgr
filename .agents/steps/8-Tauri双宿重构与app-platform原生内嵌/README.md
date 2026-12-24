@@ -16,7 +16,7 @@ docs:
 
 # 步骤 8：Tauri 双宿重构与 app-platform 原生内嵌
 
-> 状态：**⬜ 已立案待开工（2026-12-24）** ｜ 对应[执行路线图](../学习目标实现步骤.md)
+> 状态：**🚧 施工中（已完成 8.1）** ｜ 对应[执行路线图](../学习目标实现步骤.md)
 
 把 WinAtlas（视界清册）从原来的 GPUI 单宿主桌面程序，彻底重构为符合个人 Tauri 开发偏好的 **Rust + Tauri v2 + React/TypeScript** 双宿工作台：既能作为暖纸浮卡无边框原生桌面应用独立运行（支持 `80%`–`150%` 原生 WebView 缩放、双栏设置中心与 `Ctrl+K` 全局检索），又能直接放进 `app-platform`（以及 Antigravity）的右侧视图通过 SEP-1865 MCP App 协议原生零损直显、自动同步暖纸/深色/羊皮纸三套主题。
 
@@ -43,13 +43,13 @@ docs:
 
 ## 结果
 
-尚未开工（2026-12-24 已立案）。
+施工进行中：已完成 `8.1`（移除 GPUI 并落地纯 Rust 业务核心 + `WinAtlasService` 门面 + 无边框 `src-tauri/` 薄壳与架构守卫，57 项测试与 clippy 全绿）；其余 `8.2`～`8.4` 待续推进。
 
 ## 施工顺序
 
 | 段 | 文件夹 | 计划做什么 | 实际结果 | 状态 |
 |---|---|---|---|---|
-| 8.1 | [8.1-纯Rust业务核心解耦与Tauri双宿骨架](8.1-纯Rust业务核心解耦与Tauri双宿骨架/README.md) | 移除 GPUI，拆分根纯 Rust 核心与 `src-tauri/` 无边框桌面壳，建立私有偏好存储、统一 `WinAtlasService` 门面与架构守卫脚本 | 尚未开工 | ⬜ 待开工 |
+| 8.1 | [8.1-纯Rust业务核心解耦与Tauri双宿骨架](8.1-纯Rust业务核心解耦与Tauri双宿骨架/README.md) | 移除 GPUI，拆分根纯 Rust 核心与 `src-tauri/` 无边框桌面壳，建立私有偏好存储、统一 `WinAtlasService` 门面与架构守卫脚本 | 已完成 3 个小步并合入 `step/8`，`check-arch`、clippy 零警告与 57 项工作空间测试全绿 | ✅ 收官 |
 | 8.2 | [8.2-SEP-1865统一MCP服务端与app-platform底座](8.2-SEP-1865统一MCP服务端与app-platform底座/README.md) | 拆出无头 `win-software-mgr-mcp.exe`，整合既有 22 个 AI 工具与 SEP-1865 `ui://winatlas/app.html` + UI 工具，落地 `mcp_config.json` / `plugin.json` 并过 E2E | 尚未开工 | ⬜ 待开工 |
 | 8.3 | [8.3-暖纸浮卡React工作台与全视图重写](8.3-暖纸浮卡React工作台与全视图重写/README.md) | 按 Tauri 偏好全量重写 React/TS 界面：双轨三主题、离线可变字体、无边框顶栏、双栏设置中心、全景条、六大视图、三态检视器与双宿桥接 | 尚未开工 | ⬜ 待开工 |
 | 8.4 | [8.4-双宿构建、桌面真机与app-platform内嵌终验](8.4-双宿构建、桌面真机与app-platform内嵌终验/README.md) | 落地增量双产物构建脚本与图标、同步文档，完成全量回归、Release 桌面截屏 + `WM_CLOSE` 实测及真实 MCP / `app-platform` 内嵌终验 | 尚未开工 | ⬜ 待开工 |
