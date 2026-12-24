@@ -4,8 +4,8 @@ kind: step
 id: 8
 title: Tauri双宿重构与app-platform原生内嵌
 milestone: M8
-status: in_progress
-status_label: 施工中
+status: completed
+status_label: 全段收官
 summary: 彻底告别 GPUI，重构为「纯 Rust 业务核心 + Tauri v2 无边框桌面薄壳 + 无头 SEP-1865 MCP App 服务端 + 暖纸浮卡 React 工作台」双宿架构，原生支持放进 app-platform 右侧直接内嵌并自动跟随主题
 updated_at: "2026-12-24"
 docs:
@@ -16,7 +16,7 @@ docs:
 
 # 步骤 8：Tauri 双宿重构与 app-platform 原生内嵌
 
-> 状态：**🚧 施工中（8.1～8.4 已全段收官，待整步合回 `main`）** ｜ 对应[执行路线图](../学习目标实现步骤.md)
+> 状态：**✅ 全段收官（2026-12-24 已合回 `main`）** ｜ 对应[执行路线图](../学习目标实现步骤.md)
 
 把 WinAtlas（视界清册）从原来的 GPUI 单宿主桌面程序，彻底重构为符合个人 Tauri 开发偏好的 **Rust + Tauri v2 + React/TypeScript** 双宿工作台：既能作为暖纸浮卡无边框原生桌面应用独立运行（支持 `80%`–`150%` 原生 WebView 缩放、双栏设置中心与 `Ctrl+K` 全局检索），又能直接放进 `app-platform`（以及 Antigravity）的右侧视图通过 SEP-1865 MCP App 协议原生零损直显、自动同步暖纸/深色/羊皮纸三套主题。
 
@@ -43,7 +43,11 @@ docs:
 
 ## 结果
 
-`8.1`～`8.4` 四个分段已全部施工完成并合入 `step/8`：彻底移除 GPUI，重构为根纯 Rust 核心 + Tauri v2 无边框桌面薄壳 + 无头 `win-software-mgr-mcp.exe` + 暖纸浮卡 React 工作台双宿架构，全量静态检查、62 项自动化测试、桌面 Release 多视角截屏与 `WM_CLOSE` 退出实测以及真实 SEP-1865 / `app-platform` 内嵌联调全部通过，准备进行整步回归验收并合回 `main`。
+步骤 8 全部四个分段（`8.1`～`8.4`）已全段收官并合回 `main`：
+
+- **纯 Rust 核心零耦合 + Tauri v2 无边框双宿架构**：彻底移除 GPUI 及旧界面层，改为根 Cargo Workspace（根库零 `tauri::*` 依赖，由 `scripts/check-arch.mjs` 守卫），沉淀统一业务门面 `src/service/`、私有偏好存储 `src/prefs.rs`、无边框桌面薄壳 `src-tauri/`（支持多屏安全边界与 80%–150% 原生 WebView 缩放无闪烁恢复）及零 Tauri 依赖的无头 `win-software-mgr-mcp.exe`。
+- **完整保留既有引擎并打通 `app-platform` / Antigravity 原生内嵌**：100% 保留原有全盘扫描、双向交汇 0 B 守恒、开发缓存与重复大户体检、Git 清册快照、两阶段回收站安全清理以及 22 个 AI 磁盘治理 MCP 工具，同时接入 SEP-1865 `ui://winatlas/app.html`、`open_winatlas`、33 个 `wa_ui_*` UI 桥接工具与根目录 `mcp_config.json` / `plugin.json` / `assets/logo.svg`，被 `app-platform` 准确识别为可右侧直显的 `TauriMcp`。
+- **暖纸浮卡 React/TS 工作台全量重写与真机终验**：落地 `.wa-root` 双轨三主题（暖纸浅色默认 + 羊皮纸 + 深色）、离线拉丁可变字体（Inter + JetBrains Mono）、无边框顶栏 + 独立双栏设置中心 + 全景归属条 + 六大主视图 + 三态检视器 + 窄屏单栏抽屉自适应；全套 62 项自动化测试与 `clippy` 零警告全绿，增量 Release 产出桌面 `12.66 MB`、MCP `4.30 MB`、单文件 `dist/agy-app.html` `698.56 KB`，并通过真实 Release 桌面多视角目视审图、`WM_CLOSE`（41–69 ms，`ExitCode=0`）与真实 MCP stdio + Edge `<iframe>` 四视角实测（含 480×860 窄栏复测 `overflowX=0`）。
 
 ## 施工顺序
 
