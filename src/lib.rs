@@ -11,3 +11,4 @@ pub mod mcp;
 pub mod model;
 pub mod prefs;
 pub mod scanner;
+pub mod service;
