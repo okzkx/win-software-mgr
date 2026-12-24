@@ -4,8 +4,8 @@ kind: step
 id: 8
 title: Tauri双宿重构与app-platform原生内嵌
 milestone: M8
-status: planned
-status_label: 已立案待开工
+status: in_progress
+status_label: 施工中
 summary: 彻底告别 GPUI，重构为「纯 Rust 业务核心 + Tauri v2 无边框桌面薄壳 + 无头 SEP-1865 MCP App 服务端 + 暖纸浮卡 React 工作台」双宿架构，原生支持放进 app-platform 右侧直接内嵌并自动跟随主题
 updated_at: "2026-12-24"
 docs:
