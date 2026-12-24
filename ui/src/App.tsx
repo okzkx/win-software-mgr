@@ -94,6 +94,10 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('appearance');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [isNarrowPane, setIsNarrowPane] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth <= 860,
+  );
+  const [narrowDrawer, setNarrowDrawer] = useState<'none' | 'sidebar' | 'inspector'>('none');
 
   const [cleanupPlan, setCleanupPlan] = useState<CleanupPlan | null>(null);
   const [cleanupExecuting, setCleanupExecuting] = useState(false);
@@ -155,18 +159,6 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
     });
   }, [hostBridge]);
 
-  // 窗口最大化图标实时同步
-  useEffect(() => {
-    if (!hostBridge.canControlWindow) return;
-    return hostBridge.subscribeWindowMaximized(setWindowMaximized);
-  }, [hostBridge]);
-
-  // 防启动闪烁铁律：仅在 prefsLoaded && canZoomUi 时调用原生 setUiZoom
-  useEffect(() => {
-    if (!prefsLoaded || !hostBridge.canZoomUi) return;
-    void hostBridge.setUiZoom(prefs.uiZoom).catch(() => {});
-  }, [prefsLoaded, prefs.uiZoom, hostBridge]);
-
   const updatePreferences = useCallback(
     (patch: Partial<AppPreferences>) => {
       setPrefs((prev) => {
@@ -184,6 +176,60 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
     },
     [hostBridge.canToggleTheme, transport],
   );
+
+  // 监听窗口窄屏断点（<=860px 自动切单栏抽屉模式，兼容 AGY 480px 侧栏且不污染持久化偏好）
+  useEffect(() => {
+    const onResize = () => {
+      const narrow = window.innerWidth <= 860;
+      setIsNarrowPane(narrow);
+      if (!narrow) setNarrowDrawer('none');
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const effectiveSidebarOpen = isNarrowPane ? narrowDrawer === 'sidebar' : !prefs.sidebarCollapsed;
+  const effectiveInspectorOpen = isNarrowPane ? narrowDrawer === 'inspector' : prefs.inspectorVisible;
+
+  const handleToggleSidebar = useCallback(() => {
+    if (isNarrowPane) {
+      setNarrowDrawer((prev) => (prev === 'sidebar' ? 'none' : 'sidebar'));
+    } else {
+      updatePreferences({ sidebarCollapsed: !prefsRef.current.sidebarCollapsed });
+    }
+  }, [isNarrowPane, updatePreferences]);
+
+  const handleToggleInspector = useCallback(() => {
+    if (isNarrowPane) {
+      setNarrowDrawer((prev) => (prev === 'inspector' ? 'none' : 'inspector'));
+    } else {
+      updatePreferences({ inspectorVisible: !prefsRef.current.inspectorVisible });
+    }
+  }, [isNarrowPane, updatePreferences]);
+
+  const handleSelectTargetAndReveal = useCallback(
+    (t: SelectedTarget) => {
+      setSelectedTarget(t);
+      if (isNarrowPane) {
+        setNarrowDrawer('inspector');
+      } else if (!prefsRef.current.inspectorVisible) {
+        updatePreferences({ inspectorVisible: true });
+      }
+    },
+    [isNarrowPane, updatePreferences],
+  );
+
+  // 窗口最大化图标实时同步
+  useEffect(() => {
+    if (!hostBridge.canControlWindow) return;
+    return hostBridge.subscribeWindowMaximized(setWindowMaximized);
+  }, [hostBridge]);
+
+  // 防启动闪烁铁律：仅在 prefsLoaded && canZoomUi 时调用原生 setUiZoom
+  useEffect(() => {
+    if (!prefsLoaded || !hostBridge.canZoomUi) return;
+    void hostBridge.setUiZoom(prefs.uiZoom).catch(() => {});
+  }, [prefsLoaded, prefs.uiZoom, hostBridge]);
 
   // 初始化引导 + 启动扫描订阅
   useEffect(() => {
@@ -308,7 +354,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
       }
       if (mod && key === 'b') {
         e.preventDefault();
-        updatePreferences({ sidebarCollapsed: !prefsRef.current.sidebarCollapsed });
+        handleToggleSidebar();
         return;
       }
       if (mod && key === 'r') {
@@ -366,7 +412,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [hostBridge, goBack, goForward, handleStartScan, navigateView, updatePreferences]);
+  }, [hostBridge, goBack, goForward, handleStartScan, handleToggleSidebar, navigateView, updatePreferences]);
 
   const applyMutationRefresh = useCallback(
     (res: { notice: string; overview: OverviewDto | null; catalogState: GitCatalogStateDto }) => {
@@ -468,8 +514,8 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
     <div className="wa-root" data-theme={activeTheme}>
       <TopBar
         activeView={activeView}
-        sidebarCollapsed={prefs.sidebarCollapsed}
-        inspectorVisible={prefs.inspectorVisible}
+        sidebarCollapsed={!effectiveSidebarOpen}
+        inspectorVisible={effectiveInspectorOpen}
         isScanning={scanStatus.isScanning}
         settingsOpen={settingsOpen}
         canGoBack={historyIdx > 0}
@@ -478,9 +524,12 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
         windowMaximized={windowMaximized}
         onGoBack={goBack}
         onGoForward={goForward}
-        onToggleSidebar={() => updatePreferences({ sidebarCollapsed: !prefs.sidebarCollapsed })}
-        onToggleInspector={() => updatePreferences({ inspectorVisible: !prefs.inspectorVisible })}
-        onSelectView={(v) => navigateView(v)}
+        onToggleSidebar={handleToggleSidebar}
+        onToggleInspector={handleToggleInspector}
+        onSelectView={(v) => {
+          navigateView(v);
+          if (isNarrowPane) setNarrowDrawer('none');
+        }}
         onStartScan={() => void handleStartScan()}
         onOpenPalette={() => setPaletteOpen(true)}
         onToggleSettings={() => setSettingsOpen((v) => !v)}
@@ -504,7 +553,15 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
       />
 
       <div className="wa-body">
-        {!prefs.sidebarCollapsed && (
+        {isNarrowPane && narrowDrawer !== 'none' && (
+          <div
+            className="wa-drawer-backdrop"
+            onClick={() => setNarrowDrawer('none')}
+            aria-hidden="true"
+          />
+        )}
+
+        {effectiveSidebarOpen && (
           <>
             <Sidebar
               width={prefs.sidebarWidth}
@@ -513,21 +570,28 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
               selectedNonApp={selectedNonApp}
               overview={overview}
               gitCommitCount={catalogState?.commits.length ?? 0}
-              onSelectView={(v) => navigateView(v)}
+              onSelectView={(v) => {
+                navigateView(v);
+                if (isNarrowPane) setNarrowDrawer('none');
+              }}
               onJumpFunction={(cat) => {
                 setSelectedFunction(cat);
                 navigateView('apps');
+                if (isNarrowPane) setNarrowDrawer('none');
               }}
               onJumpNonApp={(cat) => {
                 setSelectedNonApp(cat);
                 navigateView('non_app');
+                if (isNarrowPane) setNarrowDrawer('none');
               }}
             />
-            <div
-              className="wa-resizer"
-              onMouseDown={(e) => startDragWidth('left', e.clientX)}
-              aria-hidden="true"
-            />
+            {!isNarrowPane && (
+              <div
+                className="wa-resizer"
+                onMouseDown={(e) => startDragWidth('left', e.clientX)}
+                aria-hidden="true"
+              />
+            )}
           </>
         )}
 
@@ -545,10 +609,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
                 setSelectedNonApp(cat);
                 navigateView('non_app');
               }}
-              onSelectTarget={(t) => {
-                setSelectedTarget(t);
-                if (!prefs.inspectorVisible) updatePreferences({ inspectorVisible: true });
-              }}
+              onSelectTarget={handleSelectTargetAndReveal}
               onLocatePath={(p) => void handleLocatePath(p)}
             />
           )}
@@ -560,10 +621,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
               selectedFunction={selectedFunction}
               functionCategories={boot?.functionCategories ?? []}
               selectedTarget={selectedTarget}
-              onSelectTarget={(t) => {
-                setSelectedTarget(t);
-                if (!prefs.inspectorVisible) updatePreferences({ inspectorVisible: true });
-              }}
+              onSelectTarget={handleSelectTargetAndReveal}
               onClearFunction={() => setSelectedFunction(null)}
             />
           )}
@@ -577,10 +635,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
               nonAppBuckets={overview?.nonAppBuckets ?? []}
               selectedTarget={selectedTarget}
               onSelectCategory={setSelectedNonApp}
-              onSelectTarget={(t) => {
-                setSelectedTarget(t);
-                if (!prefs.inspectorVisible) updatePreferences({ inspectorVisible: true });
-              }}
+              onSelectTarget={handleSelectTargetAndReveal}
             />
           )}
 
@@ -590,10 +645,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
               revision={revision}
               initialQuery={filesSearchSeed}
               selectedTarget={selectedTarget}
-              onSelectTarget={(t) => {
-                setSelectedTarget(t);
-                if (!prefs.inspectorVisible) updatePreferences({ inspectorVisible: true });
-              }}
+              onSelectTarget={handleSelectTargetAndReveal}
             />
           )}
 
@@ -605,10 +657,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
               availableDrives={catalogState?.availableDrives ?? []}
               selectedTarget={selectedTarget}
               locateRequest={locateRequest}
-              onSelectTarget={(t) => {
-                setSelectedTarget(t);
-                if (!prefs.inspectorVisible) updatePreferences({ inspectorVisible: true });
-              }}
+              onSelectTarget={handleSelectTargetAndReveal}
               onJumpToApp={(appId) => {
                 setSelectedFunction(null);
                 navigateView('apps');
@@ -667,13 +716,15 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
           )}
         </main>
 
-        {prefs.inspectorVisible && (
+        {effectiveInspectorOpen && (
           <>
-            <div
-              className="wa-resizer"
-              onMouseDown={(e) => startDragWidth('right', e.clientX)}
-              aria-hidden="true"
-            />
+            {!isNarrowPane && (
+              <div
+                className="wa-resizer"
+                onMouseDown={(e) => startDragWidth('right', e.clientX)}
+                aria-hidden="true"
+              />
+            )}
             <InspectorPanel
               width={prefs.inspectorWidth}
               transport={transport}
