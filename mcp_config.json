@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "winatlas": {
+      "command": "./target/release/win-software-mgr-mcp.exe",
+      "args": [
+        "--mcp",
+        "--plugin-root=${PLUGIN_ROOT}",
+        "--data_dir=${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

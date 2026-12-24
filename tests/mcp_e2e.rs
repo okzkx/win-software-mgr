@@ -155,10 +155,30 @@ fn real_mcp_subprocess_runs_full_governance_lifecycle_and_exits_cleanly() {
     client.send_notification("notifications/initialized", json!({}));
 
     let tools_list = client.request("tools/list", json!({}));
+    let all_tools = tools_list["tools"].as_array().unwrap();
+    let ai_tools_count = all_tools
+        .iter()
+        .filter(|t| {
+            t["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("winatlas_"))
+        })
+        .count();
     assert_eq!(
-        tools_list["tools"].as_array().unwrap().len(),
+        ai_tools_count,
         22,
-        "应完整注册全部 22 个 MCP 工具（含 7.3.2 专项侦察工具）"
+        "应完整保留全部 22 个 AI 磁盘治理工具（含 7.3.2 专项侦察工具）"
+    );
+    assert!(
+        all_tools.iter().any(|t| {
+            t["name"] == "open_winatlas"
+                && t["_meta"]["ui"]["resourceUri"] == "ui://winatlas/app.html"
+        }),
+        "应注册 SEP-1865 入口工具 open_winatlas"
+    );
+    assert!(
+        all_tools.iter().any(|t| t["name"] == "wa_ui_bootstrap"),
+        "应注册应用内桥接工具 wa_ui_bootstrap"
     );
 
     // 2. 读取内置安全红线 Resource 与工作流 Prompt
@@ -417,4 +437,111 @@ fn real_binary_mcp_config_snippet_outputs_valid_json() {
         .as_str()
         .unwrap();
     assert!(cmd.ends_with("win-software-mgr-mcp.exe"));
+}
+
+#[test]
+fn real_mcp_subprocess_supports_sep1865_app_embed_and_isolated_data_dir() {
+    let tmp = TempDir::new().unwrap();
+    let plugin_root = tmp.path().join("plugin_root");
+    let data_dir = tmp.path().join("isolated_plugin_data");
+    let catalog_dir = tmp.path().join("isolated_catalog");
+    std::fs::create_dir_all(plugin_root.join("dist")).unwrap();
+    std::fs::write(
+        plugin_root.join("dist").join("agy-app.html"),
+        "<!doctype html><html><body>WINATLAS_EMBED_OK</body></html>",
+    )
+    .unwrap();
+
+    // 校验仓库根目录 mcp_config.json 与 plugin.json 符合 app-platform 探测规范
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mcp_cfg: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo_root.join("mcp_config.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        mcp_cfg["mcpServers"]["winatlas"]["command"],
+        "./target/release/win-software-mgr-mcp.exe"
+    );
+    let plugin_meta: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo_root.join("plugin.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(plugin_meta["id"], "win-software-mgr");
+
+    let bin = env!("CARGO_BIN_EXE_win-software-mgr-mcp");
+    let mut child = Command::new(bin)
+        .args([
+            "--mcp",
+            &format!("--plugin-root={}", plugin_root.to_string_lossy()),
+            &format!("--data_dir={}", data_dir.to_string_lossy()),
+            &format!("--catalog-dir={}", catalog_dir.to_string_lossy()),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("启动 SEP-1865 MCP 子进程失败");
+
+    let mut client = McpChildClient {
+        stdin: Some(child.stdin.take().unwrap()),
+        stdout: BufReader::new(child.stdout.take().unwrap()),
+        child,
+        next_id: 1,
+    };
+
+    let init = client.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-11-21",
+            "capabilities": {},
+            "clientInfo": { "name": "app-platform", "version": "0.1.0" }
+        }),
+    );
+    assert_eq!(init["protocolVersion"], "2025-11-21");
+    client.send_notification("notifications/initialized", json!({}));
+
+    // 1. resources/list 首位为 ui://winatlas/app.html，resources/read 精准返回单文件 HTML
+    let res_list = client.request("resources/list", json!({}));
+    assert_eq!(res_list["resources"][0]["uri"], "ui://winatlas/app.html");
+    assert_eq!(
+        res_list["resources"][0]["mimeType"],
+        "text/html;profile=mcp-app"
+    );
+
+    let ui_html = client.request(
+        "resources/read",
+        json!({ "uri": "ui://winatlas/app.html" }),
+    );
+    assert!(
+        ui_html["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("WINATLAS_EMBED_OK")
+    );
+
+    // 2. open_winatlas 与 wa_ui_* 工具调用并将偏好严格隔离到 --data_dir
+    let open_res = client.call_tool("open_winatlas", json!({ "initialView": "tree" }));
+    assert_eq!(open_res["isError"], false);
+    assert_eq!(
+        open_res["structuredContent"]["resourceUri"],
+        "ui://winatlas/app.html"
+    );
+
+    let boot = client.call_tool("wa_ui_bootstrap", json!({}));
+    assert_eq!(boot["isError"], false);
+    let mut prefs = boot["structuredContent"]["data"]["preferences"].clone();
+    assert_eq!(prefs["theme"], "light");
+
+    prefs["theme"] = json!("dark");
+    prefs["uiZoom"] = json!(1.2);
+    let saved = client.call_tool("wa_ui_save_preferences", json!({ "prefs": prefs }));
+    assert_eq!(saved["isError"], false);
+    assert_eq!(saved["structuredContent"]["data"]["theme"], "dark");
+    assert!(
+        data_dir.join("preferences.json").is_file(),
+        "内嵌模式偏好必须隔离写入 --data_dir"
+    );
+
+    let status = client.shutdown_and_wait();
+    assert!(status.success());
 }
