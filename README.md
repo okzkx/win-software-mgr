@@ -1,6 +1,8 @@
-# WinAtlas（视界清册）— Windows 个人应用与全盘文件归属管理工作台
+# 视界清册
 
-基于 **纯 Rust 核心 + Tauri v2 + React/TypeScript + Git** 构建的双宿 Windows 桌面工作台：既可作为**暖纸浮卡无边框桌面应用**独立运行，也可通过根目录标准 `mcp_config.json` 与 **SEP-1865 MCP App** 协议直接放进 **`app-platform`** 或 **Antigravity** 右侧原生零损直显、自动同步暖纸 / 羊皮纸 / 深色三套主题，同时继续向本地 AI 助手提供全部 **22 项磁盘治理 MCP 工具**。
+> **WinAtlas（win-software-mgr）** · 基于 **纯 Rust 核心 + Tauri v2 + React/TypeScript + Git** 的 Windows 个人应用与全盘文件归属管理工作台。
+
+`WinAtlas` 是双宿同源的 Windows 桌面工作台：既可作为**暖纸浮卡无边框桌面应用**独立运行，也可通过根目录标准 `mcp_config.json` 与 **SEP-1865 MCP App** 协议直接放进 **`app-platform`** 或 **Antigravity** 右侧原生零损直显、自动同步暖纸 / 羊皮纸 / 深色三套主题，同时继续向本地 AI 助手提供全部 **22 项磁盘治理 MCP 工具**。
 
 ## 核心能力
 
