@@ -202,12 +202,18 @@ export function useContextMenuController(
     return () => document.removeEventListener('contextmenu', onDocContextMenu);
   }, []);
 
-  // 测量真实渲染宽高并按 8px 安全边距自动翻转（适配 80%–150% 原生缩放）
+  // 测量真实未缩放宽高并按 8px 安全边距自动翻转与钳位（适配 80%–150% 原生缩放）
   useLayoutEffect(() => {
     if (!menu || !menuRef.current) return;
-    const rect = menuRef.current.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    const el = menuRef.current;
+    const rect = el.getBoundingClientRect();
+    const menuW = Math.max(el.offsetWidth, rect.width);
+    const menuH = Math.max(el.offsetHeight, rect.height);
+    const vw = Math.min(window.innerWidth, document.documentElement.clientWidth || window.innerWidth);
+    const vh = Math.min(
+      window.innerHeight,
+      document.documentElement.clientHeight || window.innerHeight,
+    );
     const margin = 8;
 
     let left = menu.x;
@@ -215,14 +221,17 @@ export function useContextMenuController(
     let originX = 'left';
     let originY = 'top';
 
-    if (left + rect.width > vw - margin) {
-      left = Math.max(margin, menu.x - rect.width);
+    if (left + menuW > vw - margin) {
+      left = menu.x - menuW;
       originX = 'right';
     }
-    if (top + rect.height > vh - margin) {
-      top = Math.max(margin, menu.y - rect.height);
+    if (top + menuH > vh - margin) {
+      top = menu.y - menuH;
       originY = 'bottom';
     }
+
+    left = Math.max(margin, Math.min(left, Math.max(margin, vw - margin - menuW)));
+    top = Math.max(margin, Math.min(top, Math.max(margin, vh - margin - menuH)));
 
     setPos({ left, top, origin: `${originY} ${originX}`, ready: true });
 

@@ -1057,6 +1057,21 @@
   white-space: nowrap;
 }
 
+.wa-root .wa-row-sub > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wa-root .wa-row-sub > span:first-child:not(:last-child) {
+  flex: 0 1 auto;
+}
+
+.wa-root .wa-row-sub > span:last-child {
+  flex: 1 1 auto;
+}
+
 .wa-root .wa-row-right {
   flex-shrink: 0;
   display: flex;
