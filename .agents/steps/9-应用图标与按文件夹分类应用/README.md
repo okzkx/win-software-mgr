@@ -4,8 +4,8 @@ kind: step
 id: 9
 title: 应用图标、按文件夹分类与Tauri规范对齐升级
 milestone: M9
-status: in_progress
-status_label: 施工中
+status: completed
+status_label: 全段收官
 summary: 补齐 Windows 真实应用图标按需提取、按真实文件夹路径分类展示应用与孤立残留（零用途注释），并按最新 /tauri 规范完成三大主题（含浅白模式）、防漂白派生、暖纸自定义右键菜单、全链路丝滑微动效、无头 CLI、NSIS 与共享数据目录全面升级
 updated_at: "2026-12-31"
 docs:
@@ -16,7 +16,7 @@ docs:
 
 # 步骤 9：应用图标、按文件夹分类与 Tauri 规范对齐升级
 
-> 状态：**🚧 施工中（2026-12-31 启动，已按 `/tauri` 自审更新为四段）** ｜ 对应[执行路线图](../学习目标实现步骤.md)
+> 状态：**✅ 全段收官（2026-12-31 完成）** ｜ 对应[执行路线图](../学习目标实现步骤.md)
 
 让电脑应用管理（WinAtlas）在补齐「真机应用图标」与「按真实文件夹分类查看应用和残留」两项核心功能的同时，对照最新 `/tauri` 桌面与双宿工程规范完成全仓自我审查与升级：补齐纯净浅白主题（替代旧 `warm_beige`）、六级表面克制分层与 MCP 防漂白、全局禁用原生浏览器右键菜单并落地暖纸浮卡自定义右键菜单、全链路双态丝滑微动效、标配纯 Rust 无头 CLI、NSIS 简体中文 `both` 安装配置以及 `--data_dir=` 空串安全回落共享数据目录与外部进程管道隔离。
 
@@ -49,7 +49,11 @@ docs:
 
 ## 结果
 
-尚未收官（2026-12-31 已按 `/tauri` 完成自审并更新为四段计划）。
+步骤 9 全部 4 个分段（`9.1`～`9.4`）已于 2026-12-31 全段收官并经 `--no-ff` 合入主干 `main`：
+- **真机 Windows 应用图标全链路（`9.1` + `9.3`）**：保留多源图标元数据并落地纯 Rust Win32 图标提取与进程内缓存服务（`src/scanner/app_icon.rs`，零 `tauri::*`），覆盖 `.exe`/`.dll`/`.ico`/`.lnk`/AppX Logo/`.svg`/`.png`，经双宿批量接口与 `<AppIcon />` 在总览、应用列表、右侧检视器与命令面板呈现真实应用图标。
+- **按真实文件夹分类应用与孤立残留（`9.2` + `9.3`）**：补强自定义目录应用发现并新增最长前缀容器折叠与残留聚合服务（`src/service/folder_groups.rs`）；前端「应用」视图默认进入「按文件夹」模式（可一键切回「按功能」），仅展示真实文件夹路径与应用/残留客观统计，绝不附加猜测性用途注释，并提供筛选、排序、快捷「+ 添加文件夹」、侧栏直达与残留一键清理预览。
+- **对照最新 `/tauri` 规范全面对齐（`9.1` + `9.2` + `9.4`）**：修复空 `--data_dir=` 写脏当前目录的 P0 隐患、补齐外部进程 `Stdio::null()` 与 `open_in_terminal`、补全 NSIS `installMode: "both"` + 简体中文向导、为无头二进制补齐 `--help`/`--self-check`/`scan`/`apps`/`folders`/`--json` 标准 CLI、落地暖纸/深色/浅白（`clean_white`，自动兼容旧 `warm_beige`）六级克制表面与 MCP 防漂白、全局单实例暖纸自定义右键菜单及全链路双态微动效。
+- **整步权威验收全绿**：`npm run check:arch`、`typecheck`、Vitest 7/7、`cargo clippy --workspace --all-targets -- -D warnings` 零警告、`cargo test --workspace` 69/69、Harness 内置浏览器三主题/图标/文件夹/右键菜单交互审验、双宿 Release 构建（`win-software-mgr.exe` 13.15 MB、`win-software-mgr-mcp.exe` 4.75 MB、`dist/agy-app.html` 741.48 KB）、无头 CLI 实机 `folders --json`（20 目录 / 238 应用 / 428 残留）与桌面真机 `PrintWindow` + `WM_CLOSE`（`ExitCode=0`）全部通过。
 
 ## 施工顺序
 
