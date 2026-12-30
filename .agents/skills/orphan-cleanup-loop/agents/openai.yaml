@@ -1,0 +1,7 @@
+interface:
+  display_name: "孤立残留清理闭环"
+  short_description: "连接 WinAtlas 自动迭代修复误判、归属或清理无风险孤立残留并输出高风险建议"
+  default_prompt: "Use $orphan-cleanup-loop to audit all orphaned residues via WinAtlas, fix any classification false positives in Rust, assign personal paths or recycle strictly zero-risk residues in a loop, and output high-risk cleanup recommendations."
+
+policy:
+  allow_implicit_invocation: false
