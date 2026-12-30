@@ -2045,6 +2045,8 @@ mod tests {
             function_reason: "开发工具".to_string(),
             install_location: Some(r"Z:\Apps\VSCode".to_string()),
             executable_path: Some(r"Z:\Apps\VSCode\Code.exe".to_string()),
+            icon_path: None,
+            icon_index: 0,
             uninstall_command: None,
             install_date: None,
             estimated_registry_bytes: Some(200_000_000),

@@ -403,6 +403,12 @@ fn build_canonical_apps(
             function_reason: String::new(),
             install_location: install_location.clone(),
             executable_path: executable_path.clone(),
+            icon_path: raw.display_icon_path.clone().or_else(|| executable_path.clone()),
+            icon_index: if raw.display_icon_path.is_some() {
+                raw.display_icon_index
+            } else {
+                0
+            },
             uninstall_command: raw.uninstall_string.clone(),
             install_date: raw.install_date.clone(),
             estimated_registry_bytes: estimated_size_bytes,
@@ -421,6 +427,10 @@ fn build_canonical_apps(
         }
         if entry.executable_path.is_none() && executable_path.is_some() {
             entry.executable_path = executable_path;
+        }
+        if entry.icon_path.is_none() && raw.display_icon_path.is_some() {
+            entry.icon_path = raw.display_icon_path;
+            entry.icon_index = raw.display_icon_index;
         }
         if entry.publisher.is_none() && raw.publisher.is_some() {
             entry.publisher = raw.publisher;
@@ -451,7 +461,9 @@ fn build_canonical_apps(
             function_overridden: false,
             function_reason: String::new(),
             install_location: Some(manifest.install_dir.to_string_lossy().to_string()),
-            executable_path: exe,
+            executable_path: exe.clone(),
+            icon_path: exe,
+            icon_index: 0,
             uninstall_command: None,
             install_date: None,
             estimated_registry_bytes: manifest.size_on_disk,
@@ -480,6 +492,7 @@ fn build_canonical_apps(
             let exe = game.executable.clone().or_else(|| {
                 find_primary_executable(&game.install_dir, &game.name)
             });
+            let exe_str = exe.map(|p| p.to_string_lossy().into_owned());
             let entry = by_key.entry(id.clone()).or_insert_with(|| AppRecord {
                 id: id.clone(),
                 name: game.name.clone(),
@@ -490,7 +503,9 @@ fn build_canonical_apps(
                 function_overridden: false,
                 function_reason: format!("来自 {} 本地游戏清单", game.platform.label()),
                 install_location: Some(game.install_dir.to_string_lossy().into_owned()),
-                executable_path: exe.map(|p| p.to_string_lossy().into_owned()),
+                executable_path: exe_str.clone(),
+                icon_path: exe_str,
+                icon_index: 0,
                 uninstall_command: None,
                 install_date: None,
                 estimated_registry_bytes: game.estimated_bytes,
@@ -541,6 +556,11 @@ fn build_canonical_apps(
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             executable_path: None,
+            icon_path: pkg
+                .logo_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            icon_index: 0,
             uninstall_command: None,
             install_date: None,
             estimated_registry_bytes: None,
@@ -610,6 +630,8 @@ fn build_canonical_apps(
                 function_reason: String::new(),
                 install_location: Some(svc.install_dir.to_string_lossy().into_owned()),
                 executable_path: Some(svc.executable_path.to_string_lossy().into_owned()),
+                icon_path: Some(svc.executable_path.to_string_lossy().into_owned()),
+                icon_index: 0,
                 uninstall_command: None,
                 install_date: None,
                 estimated_registry_bytes: None,
@@ -638,6 +660,7 @@ fn build_canonical_apps(
     for pkg in pkg_apps {
         let id = slugify_id(&pkg.name);
         let dir_str = pkg.install_dir.to_string_lossy().to_string();
+        let exe_str = pkg.executable.map(|p| p.to_string_lossy().to_string());
         let entry = by_key.entry(id.clone()).or_insert_with(|| AppRecord {
             id: id.clone(),
             name: pkg.name.clone(),
@@ -648,7 +671,9 @@ fn build_canonical_apps(
             function_overridden: false,
             function_reason: String::new(),
             install_location: Some(dir_str.clone()),
-            executable_path: pkg.executable.map(|p| p.to_string_lossy().to_string()),
+            executable_path: exe_str.clone(),
+            icon_path: exe_str,
+            icon_index: 0,
             uninstall_command: None,
             install_date: None,
             estimated_registry_bytes: None,
@@ -745,6 +770,8 @@ fn build_canonical_apps(
                         .parent()
                         .map(|p| p.to_string_lossy().to_string()),
                     executable_path: Some(shortcut.target_path.to_string_lossy().to_string()),
+                    icon_path: Some(shortcut.shortcut_path.to_string_lossy().to_string()),
+                    icon_index: 0,
                     uninstall_command: None,
                     install_date: None,
                     estimated_registry_bytes: None,
@@ -850,6 +877,8 @@ fn promote_portable_and_git_apps(file_units: &[FileUnit], apps: &mut Vec<AppReco
             function_reason: String::new(),
             install_location: Some(unit.path.clone()),
             executable_path: Some(main_exe.to_string_lossy().to_string()),
+            icon_path: Some(main_exe.to_string_lossy().to_string()),
+            icon_index: 0,
             uninstall_command: None,
             install_date: None,
             estimated_registry_bytes: None,
@@ -949,6 +978,10 @@ fn merge_same_install_location_duplicates(apps: Vec<AppRecord>) -> Vec<AppRecord
             }
             if existing.executable_path.is_none() && app.executable_path.is_some() {
                 existing.executable_path = app.executable_path;
+            }
+            if existing.icon_path.is_none() && app.icon_path.is_some() {
+                existing.icon_path = app.icon_path;
+                existing.icon_index = app.icon_index;
             }
             if existing.estimated_registry_bytes.is_none() && app.estimated_registry_bytes.is_some()
             {

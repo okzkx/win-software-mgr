@@ -15,6 +15,7 @@ pub struct RawRegistryApp {
     pub publisher: Option<String>,
     pub install_location: Option<String>,
     pub display_icon_path: Option<String>,
+    pub display_icon_index: i32,
     pub uninstall_string: Option<String>,
     pub install_date: Option<String>,
     pub estimated_size_bytes: Option<u64>,
@@ -246,8 +247,10 @@ mod imp {
             let install_location = query_string(child.0, "InstallLocation")
                 .map(|s| s.trim_matches('"').trim().to_string())
                 .filter(|s| !s.is_empty());
-            let display_icon_path =
-                query_string(child.0, "DisplayIcon").and_then(|s| super::clean_icon_path(&s));
+            let (display_icon_path, display_icon_index) = query_string(child.0, "DisplayIcon")
+                .and_then(|s| super::parse_icon_location(&s))
+                .map(|(p, idx)| (Some(p), idx))
+                .unwrap_or((None, 0));
             let uninstall_string = query_string(child.0, "QuietUninstallString")
                 .or_else(|| query_string(child.0, "UninstallString"));
             let install_date = query_string(child.0, "InstallDate");
@@ -262,6 +265,7 @@ mod imp {
                 publisher,
                 install_location,
                 display_icon_path,
+                display_icon_index,
                 uninstall_string,
                 install_date,
                 estimated_size_bytes,
@@ -339,28 +343,40 @@ mod imp {
 
 pub use imp::{scan_app_paths, scan_uninstall_registry};
 
-/// 清理注册表 DisplayIcon 字符串（去除引号和末尾 `,0` 图标索引）
-pub fn clean_icon_path(raw: &str) -> Option<String> {
+/// 解析注册表 DisplayIcon 字符串，保留路径与末尾 `,N` 图标索引（兼容正负资源 ID）
+pub fn parse_icon_location(raw: &str) -> Option<(String, i32)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let without_index = if let Some(comma) = trimmed.rfind(',') {
+    let (path_part, icon_index) = if let Some(comma) = trimmed.rfind(',') {
         let tail = trimmed[comma + 1..].trim();
-        if tail.chars().all(|c| c.is_ascii_digit() || c == '-') && !tail.is_empty() {
-            &trimmed[..comma]
+        if !tail.is_empty()
+            && tail
+                .strip_prefix('-')
+                .unwrap_or(tail)
+                .chars()
+                .all(|c| c.is_ascii_digit())
+            && let Ok(parsed) = tail.parse::<i32>()
+        {
+            (&trimmed[..comma], parsed)
         } else {
-            trimmed
+            (trimmed, 0)
         }
     } else {
-        trimmed
+        (trimmed, 0)
     };
-    let cleaned = without_index.trim().trim_matches('"').trim();
+    let cleaned = path_part.trim().trim_matches('"').trim();
     if cleaned.is_empty() {
         None
     } else {
-        Some(cleaned.to_string())
+        Some((cleaned.to_string(), icon_index))
     }
+}
+
+/// 清理注册表 DisplayIcon 字符串（去除引号和末尾 `,0` 图标索引）
+pub fn clean_icon_path(raw: &str) -> Option<String> {
+    parse_icon_location(raw).map(|(path, _)| path)
 }
 
 /// 从 UninstallString 提取潜在的可执行文件所在目录（仅在不是 msiexec 时使用）
@@ -393,4 +409,29 @@ pub fn extract_dir_from_uninstall_command(cmd: &str) -> Option<String> {
         return None;
     }
     Some(parent.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_display_icon_path_and_index() {
+        assert_eq!(
+            parse_icon_location(r#""C:\Program Files\Demo\app.exe",0"#),
+            Some((r"C:\Program Files\Demo\app.exe".to_string(), 0))
+        );
+        assert_eq!(
+            parse_icon_location(r#"C:\Program Files\Demo\icons.dll,-102"#),
+            Some((r"C:\Program Files\Demo\icons.dll".to_string(), -102))
+        );
+        assert_eq!(
+            parse_icon_location(r#""C:\Apps\My,App\logo.ico""#),
+            Some((r"C:\Apps\My,App\logo.ico".to_string(), 0))
+        );
+        assert_eq!(
+            clean_icon_path(r#""C:\Program Files\Demo\app.exe",3"#).as_deref(),
+            Some(r"C:\Program Files\Demo\app.exe")
+        );
+    }
 }
