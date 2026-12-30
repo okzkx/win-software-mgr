@@ -1917,6 +1917,8 @@ mod tests {
             function_reason: String::new(),
             install_location: Some(r"C:\Program Files\Unity\Hub\Editor\6000.1.0f1".to_string()),
             executable_path: None,
+            icon_path: None,
+            icon_index: 0,
             uninstall_command: Some(r#""C:\Program Files\Unity\Uninstall.exe""#.to_string()),
             install_date: None,
             estimated_registry_bytes: None,

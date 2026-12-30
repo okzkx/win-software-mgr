@@ -192,6 +192,8 @@ mod tests {
             executable_path: Some(
                 r"C:\Users\Demo\AppData\Local\Programs\Microsoft VS Code\Code.exe".into(),
             ),
+            icon_path: None,
+            icon_index: 0,
             uninstall_command: None,
             install_date: Some("20260101".to_string()),
             estimated_registry_bytes: Some(400_000_000),
@@ -216,6 +218,8 @@ mod tests {
             function_reason: String::new(),
             install_location: Some(r"D:\Steam".into()),
             executable_path: Some(r"D:\Steam\steam.exe".into()),
+            icon_path: None,
+            icon_index: 0,
             uninstall_command: None,
             install_date: None,
             estimated_registry_bytes: None,
@@ -1094,6 +1098,8 @@ mod tests {
             function_reason: String::new(),
             install_location: Some(r"C:\Program Files\NVIDIA Corporation\Display".to_string()),
             executable_path: None,
+            icon_path: None,
+            icon_index: 0,
             uninstall_command: None,
             install_date: None,
             estimated_registry_bytes: None,
@@ -1118,6 +1124,8 @@ mod tests {
             function_reason: String::new(),
             install_location: Some(r"C:\Program Files\Unity\Hub\Editor\6000.1.0f1".to_string()),
             executable_path: None,
+            icon_path: None,
+            icon_index: 0,
             uninstall_command: None,
             install_date: None,
             estimated_registry_bytes: None,
@@ -1235,6 +1243,24 @@ mod tests {
         assert!(
             reduction_pct >= 40.0,
             "响应去重瘦身降幅应 >= 40%，实际：{reduction_pct:.1}% (legacy={legacy_len}, slim={slim_len})"
+        );
+    }
+
+    #[test]
+    fn empty_data_dir_falls_back_to_shared_native_prefs_dir() {
+        let tmp = TempDir::new().unwrap();
+        let session = McpSession::new_with_dirs(tmp.path().join("cat"), tmp.path().join("cache"));
+        let server = McpServer::new_with_config(
+            session,
+            McpAppRuntimeConfig {
+                data_dir: Some(PathBuf::from("   ")),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            server.ui_service().prefs_dir(),
+            crate::prefs::resolve_default_prefs_dir().as_path(),
+            "空 data_dir 必须回落到共享原生偏好目录，绝不写入当前工作目录"
         );
     }
 }

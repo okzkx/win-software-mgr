@@ -510,6 +510,12 @@ pub struct AppRecord {
     pub function_reason: String,
     pub install_location: Option<String>,
     pub executable_path: Option<String>,
+    /// 图标源路径（保留注册表 DisplayIcon、商店 Logo、主程序或快捷方式路径）
+    #[serde(default)]
+    pub icon_path: Option<String>,
+    /// 图标资源索引（来自注册表 DisplayIcon 末尾 `,N`，默认为 0）
+    #[serde(default)]
+    pub icon_index: i32,
     pub uninstall_command: Option<String>,
     pub install_date: Option<String>,
     pub estimated_registry_bytes: Option<u64>,

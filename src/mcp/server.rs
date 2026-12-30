@@ -33,10 +33,11 @@ impl McpServer {
     }
 
     pub fn new_with_config(session: McpSession, app_cfg: McpAppRuntimeConfig) -> Self {
+        // 过滤空路径（如宿主把 ${PLUGIN_DATA} 展开为空串）；未显式传隔离目录时默认共享原生 %LOCALAPPDATA%\WinAtlas\desktop
         let prefs_dir = app_cfg
             .data_dir
             .clone()
-            .or_else(|| Some(session.catalog_dir().join("mcp-prefs")));
+            .filter(|p| !p.as_os_str().to_string_lossy().trim().is_empty());
         let ui_service = WinAtlasService::new(
             Some(session.catalog_dir().to_path_buf()),
             Some(session.cache_dir().to_path_buf()),
