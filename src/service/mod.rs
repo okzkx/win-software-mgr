@@ -2,6 +2,7 @@
 //! 同时被 Tauri 桌面壳与 SEP-1865 MCP App 服务端直接复用，保证两宿能力、数据口径与安全护栏 100% 一致。
 
 pub mod dto;
+pub mod folder_groups;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1757,7 +1758,7 @@ fn empty_list_file_units() -> ListFileUnitsDto {
     }
 }
 
-fn build_app_list_item(app: &AppRecord) -> AppListItemDto {
+pub(crate) fn build_app_list_item(app: &AppRecord) -> AppListItemDto {
     let missing_install_dir = app.attributed_bytes == 0
         && app
             .install_location
@@ -1785,7 +1786,7 @@ fn build_app_list_item(app: &AppRecord) -> AppListItemDto {
     }
 }
 
-fn build_file_unit_item(unit: &FileUnit) -> FileUnitListItemDto {
+pub(crate) fn build_file_unit_item(unit: &FileUnit) -> FileUnitListItemDto {
     let (
         is_attributed,
         owner_label,
@@ -1951,6 +1952,7 @@ fn build_overview_dto(report: &ScanReport, revision: u64) -> OverviewDto {
         total_file_units: report.file_units.len(),
         function_buckets,
         non_app_buckets,
+        folder_buckets: Vec::new(),
         top_apps,
         top_non_app_units,
         volume_count: report.volume_graphs.len(),

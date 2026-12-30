@@ -175,6 +175,9 @@ pub struct OverviewDto {
     pub total_file_units: usize,
     pub function_buckets: Vec<FunctionBucketDto>,
     pub non_app_buckets: Vec<NonAppBucketDto>,
+    /// 按真实文件夹路径汇总的轻量化分布（侧栏与总览快捷跳转用，零用途注释）
+    #[serde(default)]
+    pub folder_buckets: Vec<FolderBucketDto>,
     pub top_apps: Vec<AppListItemDto>,
     pub top_non_app_units: Vec<FileUnitListItemDto>,
     pub volume_count: usize,
@@ -243,6 +246,70 @@ pub struct ListAppsDto {
     pub total_bytes: u64,
     pub max_item_bytes: u64,
     pub has_more: bool,
+}
+
+/// 文件夹分组的客观内容类别（仅反映是否含应用或孤立残留，不附加猜测性文件夹用途注释）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderGroupKind {
+    Apps,
+    Mixed,
+    Residue,
+    RegistryOnly,
+}
+
+/// 侧栏与总览共用的轻量化文件夹汇总项
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderBucketDto {
+    pub folder_key: String,
+    pub folder_path: String,
+    pub group_kind: FolderGroupKind,
+    pub is_custom_directory: bool,
+    pub app_count: usize,
+    pub residue_count: usize,
+    pub total_bytes: u64,
+}
+
+/// 按文件夹路径聚合后的单个文件夹完整分组
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppFolderGroupDto {
+    pub folder_key: String,
+    pub folder_path: String,
+    pub group_kind: FolderGroupKind,
+    pub is_custom_directory: bool,
+    pub app_count: usize,
+    pub residue_count: usize,
+    pub app_bytes: u64,
+    pub residue_bytes: u64,
+    pub total_bytes: u64,
+    pub apps: Vec<AppListItemDto>,
+    pub residue_units: Vec<FileUnitListItemDto>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListAppFoldersReq {
+    /// 过滤分组类型：`all` | `apps` | `residue` | `custom`
+    pub kind_filter: Option<String>,
+    /// 指定聚焦单个 folderKey（来自侧栏或总览快捷跳转）
+    pub folder_key: Option<String>,
+    pub query: Option<String>,
+    /// 排序：`size_desc` | `count_desc` | `path_asc`
+    pub sort_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListAppFoldersDto {
+    pub groups: Vec<AppFolderGroupDto>,
+    pub total_folders: usize,
+    pub total_apps: usize,
+    pub total_residue_units: usize,
+    pub total_app_bytes: u64,
+    pub total_residue_bytes: u64,
+    pub max_item_bytes: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
