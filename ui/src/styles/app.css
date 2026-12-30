@@ -482,6 +482,29 @@
   padding: 0 8px 4px;
 }
 
+.wa-root .wa-nav-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px 4px;
+}
+
+.wa-root .wa-nav-more-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.wa-root .wa-nav-more-btn:hover {
+  background: var(--accent-soft);
+}
+
 .wa-root .wa-nav-item {
   width: 100%;
   display: flex;
@@ -939,6 +962,189 @@
   flex-shrink: 0;
 }
 
+/* 应用视图分段切换器（按文件夹 / 按功能）与文件夹分组卡片 */
+.wa-root .wa-seg-control {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.wa-root .wa-seg-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.wa-root .wa-seg-btn:hover {
+  color: var(--fg-primary);
+}
+
+.wa-root .wa-seg-btn.is-active {
+  background: var(--bg-surface);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.wa-root .wa-folder-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.wa-root .wa-folder-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+.wa-root .wa-folder-card.is-residue-only {
+  border-color: color-mix(in srgb, var(--st-danger) 28%, var(--border));
+}
+
+.wa-root .wa-folder-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  background: color-mix(in srgb, var(--bg-elevated) 42%, var(--bg-surface));
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: background 130ms ease;
+}
+
+.wa-root .wa-folder-header:hover {
+  background: color-mix(in srgb, var(--bg-elevated) 68%, var(--bg-surface));
+}
+
+.wa-root .wa-folder-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wa-root .wa-folder-header-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.wa-root .wa-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  font-size: 11px;
+  color: var(--fg-muted);
+  flex-shrink: 0;
+  transition: transform 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wa-root .wa-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.wa-root .wa-folder-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.wa-root .wa-folder-icon.is-residue {
+  background: var(--st-danger-bg);
+  color: var(--st-danger);
+}
+
+.wa-root .wa-folder-path {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Grid 0fr <-> 1fr 零跳动折叠过渡 */
+.wa-root .wa-collapsible {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wa-root .wa-collapsible.is-open {
+  grid-template-rows: 1fr;
+}
+
+.wa-root .wa-collapsible-inner {
+  overflow: hidden;
+}
+
+.wa-root .wa-folder-body {
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wa-root .wa-residue-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 3px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--st-danger);
+  border-radius: 4px;
+  background: var(--st-danger-bg);
+}
+
+.wa-root .wa-residue-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  background: var(--st-danger-bg);
+  color: var(--st-danger);
+  border: 1px solid color-mix(in srgb, var(--st-danger) 24%, transparent);
+}
+
+.wa-root .wa-folder-empty {
+  padding: 12px 10px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  text-align: center;
+}
+
 /* 全盘目录树行 */
 .wa-root .wa-tree-row {
   width: 100%;
@@ -1279,7 +1485,8 @@
   .wa-root .wa-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .wa-root .wa-two-col {
+  .wa-root .wa-two-col,
+  .wa-root .wa-folder-overview-grid {
     grid-template-columns: 1fr;
   }
 }

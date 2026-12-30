@@ -511,4 +511,35 @@ describe('WinAtlasWorkbench 双宿 UI 契约', () => {
       );
     });
   });
+
+  it('应用视图默认按文件夹展示应用与残留并批量请求真实图标，支持切回按功能视图', async () => {
+    const boot = createMockBootstrap();
+    const transport = createMockTransport(boot);
+    const host = createMockHost('tauri');
+
+    render(<WinAtlasWorkbench transport={transport} hostBridge={host} />);
+    await waitFor(() => {
+      expect(screen.getByText('已识别应用')).toBeInTheDocument();
+    });
+
+    // 切到应用页签，默认进入按文件夹视图并展示真实路径（不带猜测注释）与残留目录
+    fireEvent.click(screen.getByRole('tab', { name: '应用' }));
+    await waitFor(() => {
+      expect(transport.listAppFolders).toHaveBeenCalled();
+      expect(screen.getByText('按文件夹分类应用与残留')).toBeInTheDocument();
+    });
+    expect(screen.getByText('OldToolCache')).toBeInTheDocument();
+
+    // 批量图标接口在防抖窗口后自动触发
+    await waitFor(() => {
+      expect(transport.getAppIcons).toHaveBeenCalled();
+    });
+
+    // 切到按功能视图
+    fireEvent.click(screen.getByRole('tab', { name: '按功能' }));
+    await waitFor(() => {
+      expect(transport.listApps).toHaveBeenCalled();
+      expect(screen.getByText('按功能分类应用')).toBeInTheDocument();
+    });
+  });
 });

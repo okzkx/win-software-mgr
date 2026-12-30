@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type {
   ActiveViewId,
   FunctionCategory,
@@ -18,11 +18,14 @@ import {
 interface SidebarProps {
   width: number;
   activeView: ActiveViewId;
+  appsGroupMode: 'folder' | 'function';
+  selectedFolderKey: string | null;
   selectedFunction: FunctionCategory | null;
   selectedNonApp: NonAppCategory | null;
   overview: OverviewDto | null;
   gitCommitCount: number;
   onSelectView: (view: ActiveViewId) => void;
+  onJumpFolder: (folderKey: string | null) => void;
   onJumpFunction: (cat: FunctionCategory | null) => void;
   onJumpNonApp: (cat: NonAppCategory | null) => void;
 }
@@ -30,14 +33,19 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   width,
   activeView,
+  appsGroupMode,
+  selectedFolderKey,
   selectedFunction,
   selectedNonApp,
   overview,
   gitCommitCount,
   onSelectView,
+  onJumpFolder,
   onJumpFunction,
   onJumpNonApp,
 }) => {
+  const [showAllFolders, setShowAllFolders] = useState(false);
+
   const navItems: Array<{
     view: ActiveViewId;
     label: string;
@@ -54,10 +62,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       view: 'apps',
-      label: '按功能分类应用',
+      label: '应用（文件夹 / 功能）',
       count: overview?.totalApps ?? 0,
       icon: <IconApps size={13} />,
-      onClick: () => onJumpFunction(null),
+      onClick: () => onJumpFolder(null),
     },
     {
       view: 'non_app',
@@ -89,6 +97,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
   ];
 
+  const folderBuckets = (overview?.folderBuckets ?? []).filter(
+    (b) => b.groupKind !== 'registry_only',
+  );
+  const visibleFolders = showAllFolders ? folderBuckets : folderBuckets.slice(0, 10);
+
   return (
     <aside className="wa-sidebar" style={{ width }} aria-label="主导航与分类筛选">
       <div className="wa-nav-section">
@@ -96,7 +109,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {navItems.map((item) => {
           const isActive =
             activeView === item.view &&
-            !(item.view === 'apps' && selectedFunction !== null) &&
+            !(item.view === 'apps' && (selectedFunction !== null || selectedFolderKey !== null)) &&
             !(item.view === 'non_app' && selectedNonApp !== null);
           return (
             <button
@@ -115,11 +128,78 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </div>
 
+      {visibleFolders.length > 0 && (
+        <div className="wa-nav-section">
+          <div className="wa-nav-heading-row">
+            <span className="wa-nav-heading" style={{ padding: 0 }}>
+              按文件夹
+            </span>
+            {folderBuckets.length > 10 && (
+              <button
+                type="button"
+                className="wa-nav-more-btn"
+                onClick={() => setShowAllFolders((v) => !v)}
+              >
+                {showAllFolders ? '收起' : `全部 ${folderBuckets.length}`}
+              </button>
+            )}
+          </div>
+          {visibleFolders.map((bucket) => {
+            const isActive =
+              activeView === 'apps' &&
+              appsGroupMode === 'folder' &&
+              selectedFolderKey === bucket.folderKey;
+            const dotColor =
+              bucket.groupKind === 'residue'
+                ? 'var(--st-danger)'
+                : bucket.groupKind === 'mixed'
+                  ? 'var(--st-warn)'
+                  : 'var(--accent)';
+            const metaText =
+              bucket.appCount > 0 && bucket.residueCount > 0
+                ? `${bucket.appCount}+${bucket.residueCount}`
+                : bucket.residueCount > 0
+                  ? `${bucket.residueCount}残留`
+                  : String(bucket.appCount);
+
+            return (
+              <button
+                key={bucket.folderKey}
+                type="button"
+                className={`wa-nav-item ${isActive ? 'is-active' : ''}`}
+                onClick={() => onJumpFolder(bucket.folderKey)}
+                title={`${bucket.folderPath}（${bucket.appCount} 应用 / ${bucket.residueCount} 残留 · ${formatBytes(bucket.totalBytes)}）`}
+              >
+                <span className="wa-nav-item-label">
+                  <span className="wa-dot" style={{ background: dotColor }} />
+                  <span className="wa-mono" style={{ fontSize: 11.5 }}>
+                    {bucket.folderPath}
+                  </span>
+                </span>
+                <span
+                  className="wa-nav-item-meta"
+                  style={
+                    bucket.groupKind === 'residue'
+                      ? { color: 'var(--st-danger)' }
+                      : undefined
+                  }
+                >
+                  {metaText}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {overview && overview.functionBuckets.length > 0 && (
         <div className="wa-nav-section">
           <div className="wa-nav-heading">功能领域</div>
           {overview.functionBuckets.map((bucket) => {
-            const isActive = activeView === 'apps' && selectedFunction === bucket.category;
+            const isActive =
+              activeView === 'apps' &&
+              appsGroupMode === 'function' &&
+              selectedFunction === bucket.category;
             return (
               <button
                 key={bucket.id}
