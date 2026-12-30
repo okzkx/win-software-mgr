@@ -58,6 +58,26 @@ function createMockBootstrap(prefsOverride?: Partial<AppPreferences>): Bootstrap
         fileCount: 120,
       },
     ],
+    folderBuckets: [
+      {
+        folderKey: 'd:\\',
+        folderPath: 'D:\\',
+        groupKind: 'apps',
+        isCustomDirectory: false,
+        appCount: 1,
+        residueCount: 0,
+        totalBytes: 900_000_000,
+      },
+      {
+        folderKey: 'c:\\users\\demo\\appdata\\local',
+        folderPath: 'C:\\Users\\Demo\\AppData\\Local',
+        groupKind: 'residue',
+        isCustomDirectory: false,
+        appCount: 0,
+        residueCount: 1,
+        totalBytes: 250_000_000,
+      },
+    ],
     topApps: [
       {
         id: 'steam',
@@ -268,6 +288,45 @@ function createMockTransport(boot: BootstrapDto): WinAtlasTransport {
       maxItemBytes: 900_000_000,
       hasMore: false,
     }),
+    listAppFolders: vi.fn().mockResolvedValue({
+      groups: [
+        {
+          folderKey: 'd:\\',
+          folderPath: 'D:\\',
+          groupKind: 'apps',
+          isCustomDirectory: false,
+          appCount: 1,
+          residueCount: 0,
+          appBytes: 900_000_000,
+          residueBytes: 0,
+          totalBytes: 900_000_000,
+          apps: boot.overview?.topApps ?? [],
+          residueUnits: [],
+        },
+        {
+          folderKey: 'c:\\users\\demo\\appdata\\local',
+          folderPath: 'C:\\Users\\Demo\\AppData\\Local',
+          groupKind: 'residue',
+          isCustomDirectory: false,
+          appCount: 0,
+          residueCount: 1,
+          appBytes: 0,
+          residueBytes: 250_000_000,
+          totalBytes: 250_000_000,
+          apps: [],
+          residueUnits: boot.overview?.topNonAppUnits ?? [],
+        },
+      ],
+      totalFolders: 2,
+      totalApps: 1,
+      totalResidueUnits: 1,
+      totalAppBytes: 900_000_000,
+      totalResidueBytes: 250_000_000,
+      maxItemBytes: 900_000_000,
+    }),
+    getAppIcons: vi.fn().mockResolvedValue({
+      steam: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    }),
     listFileUnits: vi.fn().mockResolvedValue({
       items: boot.overview?.topNonAppUnits ?? [],
       totalMatched: 1,
@@ -336,6 +395,7 @@ function createMockTransport(boot: BootstrapDto): WinAtlasTransport {
       recovery_hint: '可在 Windows 回收站中还原',
     }),
     revealPath: vi.fn().mockResolvedValue(undefined),
+    openInTerminal: vi.fn().mockResolvedValue(undefined),
     launchApp: vi.fn().mockResolvedValue(undefined),
     openCatalogFolder: vi.fn().mockResolvedValue(undefined),
     getPreferences: vi.fn().mockResolvedValue(boot.preferences),
@@ -388,7 +448,7 @@ describe('WinAtlasWorkbench 双宿 UI 契约', () => {
       expect(host.setUiZoom).toHaveBeenCalledWith(1.3);
     });
 
-    fireEvent.click(screen.getByText('深邃夜墨'));
+    fireEvent.click(screen.getByText('深色模式'));
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe('dark');
     });
@@ -449,6 +509,37 @@ describe('WinAtlasWorkbench 双宿 UI 契约', () => {
         true,
         expect.any(String),
       );
+    });
+  });
+
+  it('应用视图默认按文件夹展示应用与残留并批量请求真实图标，支持切回按功能视图', async () => {
+    const boot = createMockBootstrap();
+    const transport = createMockTransport(boot);
+    const host = createMockHost('tauri');
+
+    render(<WinAtlasWorkbench transport={transport} hostBridge={host} />);
+    await waitFor(() => {
+      expect(screen.getByText('已识别应用')).toBeInTheDocument();
+    });
+
+    // 切到应用页签，默认进入按文件夹视图并展示真实路径（不带猜测注释）与残留目录
+    fireEvent.click(screen.getByRole('tab', { name: '应用' }));
+    await waitFor(() => {
+      expect(transport.listAppFolders).toHaveBeenCalled();
+      expect(screen.getByText('按文件夹分类应用与残留')).toBeInTheDocument();
+    });
+    expect(screen.getByText('OldToolCache')).toBeInTheDocument();
+
+    // 批量图标接口在防抖窗口后自动触发
+    await waitFor(() => {
+      expect(transport.getAppIcons).toHaveBeenCalled();
+    });
+
+    // 切到按功能视图
+    fireEvent.click(screen.getByRole('tab', { name: '按功能' }));
+    await waitFor(() => {
+      expect(transport.listApps).toHaveBeenCalled();
+      expect(screen.getByText('按功能分类应用')).toBeInTheDocument();
     });
   });
 });

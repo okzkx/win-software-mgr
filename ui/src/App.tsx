@@ -10,23 +10,24 @@ import { StatusBar } from './components/StatusBar';
 import { TopBar } from './components/TopBar';
 import type { HostBridge } from './host/types';
 import type { WinAtlasTransport } from './transport/types';
-import type {
-  ActiveViewId,
-  AppPreferences,
-  BootstrapDto,
-  CleanupExecutionReport,
-  CleanupPlan,
-  FunctionCategory,
-  GitCatalogStateDto,
-  NonAppCategory,
-  OverviewDto,
-  ScanScopeConfig,
-  ScanStatusDto,
-  SelectedTarget,
-  ThemeId,
+import {
+  normalizeThemeId,
+  type ActiveViewId,
+  type AppPreferences,
+  type BootstrapDto,
+  type CleanupExecutionReport,
+  type CleanupPlan,
+  type FunctionCategory,
+  type GitCatalogStateDto,
+  type NonAppCategory,
+  type OverviewDto,
+  type ScanScopeConfig,
+  type ScanStatusDto,
+  type SelectedTarget,
+  type ThemeId,
 } from './types';
 import { clampZoom } from './utils/format';
-import { AppsView } from './views/AppsView';
+import { AppsView, type AppsGroupMode } from './views/AppsView';
 import { DiskTreeView, type TreeLocateRequest } from './views/DiskTreeView';
 import { FilesView } from './views/FilesView';
 import { GitScopeView } from './views/GitScopeView';
@@ -84,6 +85,8 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
   const [catalogState, setCatalogState] = useState<GitCatalogStateDto | null>(null);
 
   const [activeView, setActiveView] = useState<ActiveViewId>(initialViewOverride ?? 'overview');
+  const [appsGroupMode, setAppsGroupMode] = useState<AppsGroupMode>('folder');
+  const [selectedFolderKey, setSelectedFolderKey] = useState<string | null>(null);
   const [selectedFunction, setSelectedFunction] = useState<FunctionCategory | null>(null);
   const [selectedNonApp, setSelectedNonApp] = useState<NonAppCategory | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<SelectedTarget | null>(null);
@@ -247,13 +250,17 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
         ]);
         if (disposed) return;
 
+        const normalizedPrefs: AppPreferences = {
+          ...bootDto.preferences,
+          theme: normalizeThemeId(bootDto.preferences.theme),
+        };
         setBoot(bootDto);
-        setPrefs(bootDto.preferences);
+        setPrefs(normalizedPrefs);
         setPrefsLoaded(true);
 
         // MCP 宿主优先使用宿主下发的 theme，绝不被私有默认/历史偏好覆盖
         if (hostBridge.hostKind !== 'mcp' || hostBridge.getHostThemeMode() === null) {
-          setActiveTheme(bootDto.preferences.theme);
+          setActiveTheme(normalizedPrefs.theme);
         }
 
         setScanStatus(bootDto.scanStatus);
@@ -542,6 +549,8 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
         overview={overview}
         scanStatus={scanStatus}
         onJumpFunction={(cat) => {
+          setAppsGroupMode('function');
+          setSelectedFolderKey(null);
           setSelectedFunction(cat);
           navigateView('apps');
         }}
@@ -566,6 +575,8 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
             <Sidebar
               width={prefs.sidebarWidth}
               activeView={activeView}
+              appsGroupMode={appsGroupMode}
+              selectedFolderKey={selectedFolderKey}
               selectedFunction={selectedFunction}
               selectedNonApp={selectedNonApp}
               overview={overview}
@@ -574,7 +585,16 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
                 navigateView(v);
                 if (isNarrowPane) setNarrowDrawer('none');
               }}
+              onJumpFolder={(folderKey) => {
+                setAppsGroupMode('folder');
+                setSelectedFunction(null);
+                setSelectedFolderKey(folderKey);
+                navigateView('apps');
+                if (isNarrowPane) setNarrowDrawer('none');
+              }}
               onJumpFunction={(cat) => {
+                setAppsGroupMode('function');
+                setSelectedFolderKey(null);
                 setSelectedFunction(cat);
                 navigateView('apps');
                 if (isNarrowPane) setNarrowDrawer('none');
@@ -598,10 +618,20 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
         <main className="wa-main">
           {activeView === 'overview' && (
             <OverviewView
+              transport={transport}
+              revision={revision}
               overview={overview}
               isScanning={scanStatus.isScanning}
               onStartScan={() => void handleStartScan()}
+              onJumpFolder={(folderKey) => {
+                setAppsGroupMode('folder');
+                setSelectedFunction(null);
+                setSelectedFolderKey(folderKey);
+                navigateView('apps');
+              }}
               onJumpFunction={(cat) => {
+                setAppsGroupMode('function');
+                setSelectedFolderKey(null);
                 setSelectedFunction(cat);
                 navigateView('apps');
               }}
@@ -618,11 +648,48 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
             <AppsView
               transport={transport}
               revision={revision}
+              groupMode={appsGroupMode}
+              selectedFolderKey={selectedFolderKey}
               selectedFunction={selectedFunction}
               functionCategories={boot?.functionCategories ?? []}
               selectedTarget={selectedTarget}
+              canPickDirectory={hostBridge.canPickDirectory}
+              onChangeGroupMode={(mode) => {
+                setAppsGroupMode(mode);
+                if (mode === 'folder') {
+                  setSelectedFunction(null);
+                } else {
+                  setSelectedFolderKey(null);
+                }
+              }}
               onSelectTarget={handleSelectTargetAndReveal}
+              onClearFolder={() => setSelectedFolderKey(null)}
               onClearFunction={() => setSelectedFunction(null)}
+              onRevealPath={(p) =>
+                void transport.revealPath(p).catch((e) => setNotice(String(e)))
+              }
+              onPreviewCleanup={handlePreviewCleanup}
+              onAddCustomDir={async (p) => {
+                try {
+                  const nextCat = await transport.addCustomDirectory(p);
+                  setCatalogState(nextCat);
+                  setNotice(`已添加自定义文件夹：${p}，正在扫描更新...`);
+                  await handleStartScan();
+                } catch (e) {
+                  setNotice(e instanceof Error ? e.message : String(e));
+                }
+              }}
+              onRemoveCustomDir={async (p) => {
+                try {
+                  const nextCat = await transport.removeCustomDirectory(p);
+                  setCatalogState(nextCat);
+                  setNotice(`已移除自定义文件夹：${p}`);
+                  await handleStartScan();
+                } catch (e) {
+                  setNotice(e instanceof Error ? e.message : String(e));
+                }
+              }}
+              onPickDirectory={() => hostBridge.pickDirectory('选择要按文件夹归类扫描的应用目录')}
             />
           )}
 
@@ -807,6 +874,8 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
 
       <CommandPalette
         open={paletteOpen}
+        transport={transport}
+        revision={revision}
         overview={overview}
         onClose={() => setPaletteOpen(false)}
         onSelectView={(v) => navigateView(v)}
