@@ -60,7 +60,7 @@
    无边框集成顶栏（精简高频动作，不堆主题/缩放控件，右侧贴边三键）
    ------------------------------------------------------------------ */
 .wa-root .wa-topbar {
-  height: 44px;
+  height: 40px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -130,25 +130,28 @@
 }
 
 .wa-root .wa-topic-tabs {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 3px;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--fg-primary) 5%, transparent);
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   max-width: 100%;
   overflow-x: auto;
 }
 
 .wa-root .wa-topic-tab {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
+  height: 26px;
   padding: 0 10px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: calc(var(--radius-sm) - 2px);
   background: transparent;
   color: var(--fg-secondary);
   font-family: var(--font-ui);
@@ -156,7 +159,7 @@
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
 .wa-root .wa-topic-tab:hover {
@@ -165,10 +168,14 @@
 }
 
 .wa-root .wa-topic-tab.is-active {
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   color: var(--accent);
   font-weight: 600;
-  box-shadow: var(--shadow-card);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.wa-root[data-theme='clean_white'] .wa-topic-tab.is-active {
+  background: var(--bg-surface);
 }
 
 /* 通用按钮与图标按钮 */
@@ -263,6 +270,27 @@
   color: var(--fg-on-accent);
 }
 
+/* 克制的柔和高亮激活态（用于缩放预设、局部切换等非主确认按钮） */
+.wa-root .wa-btn-active-soft {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--border));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.wa-root .wa-btn-active-soft:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.wa-root .wa-btn-ok-flash {
+  background: var(--st-ok-bg);
+  border-color: color-mix(in srgb, var(--st-ok) 45%, transparent);
+  color: var(--st-ok);
+  font-weight: 600;
+}
+
 .wa-root .wa-btn-danger {
   background: var(--st-danger-bg);
   border-color: color-mix(in srgb, var(--st-danger) 42%, transparent);
@@ -302,7 +330,7 @@
 }
 
 .wa-root .wa-win-btn {
-  width: 38px;
+  width: 36px;
   height: 100%;
   border: none;
   background: transparent;
@@ -435,7 +463,7 @@
 .wa-root .wa-sidebar {
   flex-shrink: 0;
   height: 100%;
-  background: var(--bg-rail);
+  background: var(--bg-rail-panel);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -506,34 +534,59 @@
 }
 
 .wa-root .wa-nav-item {
+  position: relative;
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 8px;
+  padding: 6px 8px 6px 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
+  box-shadow: none;
   color: var(--fg-secondary);
   font-family: var(--font-ui);
   font-size: 12.5px;
   cursor: pointer;
   text-align: left;
-  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+  transition: background 130ms ease, color 130ms ease, border-color 130ms ease;
+}
+
+.wa-root .wa-nav-item::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: transparent;
+  transition: background 130ms ease, top 130ms ease, bottom 130ms ease;
 }
 
 .wa-root .wa-nav-item:hover {
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--fg-primary) 5%, var(--bg-rail));
+  border-color: var(--border-subtle);
   color: var(--fg-primary);
 }
 
 .wa-root .wa-nav-item.is-active {
-  background: var(--bg-surface);
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-canvas));
   color: var(--fg-primary);
   font-weight: 600;
-  border-color: var(--border);
-  box-shadow: var(--shadow-card);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.wa-root[data-theme='clean_white'] .wa-nav-item.is-active {
+  background: color-mix(in srgb, var(--accent) 5%, var(--bg-surface));
+}
+
+.wa-root .wa-nav-item.is-active::before {
+  top: 3px;
+  bottom: 3px;
+  background: var(--accent);
 }
 
 .wa-root .wa-nav-item-label {
@@ -685,7 +738,7 @@
 
 /* 浮卡容器 */
 .wa-root .wa-card {
-  background: var(--bg-surface);
+  background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-card);
@@ -1212,7 +1265,7 @@
 .wa-root .wa-inspector {
   flex-shrink: 0;
   height: 100%;
-  background: var(--bg-rail);
+  background: var(--bg-rail-panel);
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;

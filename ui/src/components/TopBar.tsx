@@ -156,7 +156,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <button
           type="button"
-          className="wa-btn wa-btn-primary"
+          className={`wa-btn ${isScanning ? 'is-scanning' : ''}`}
           onClick={onStartScan}
           disabled={isScanning}
           title="重新扫描本机应用与全盘归属 (Ctrl+R)"

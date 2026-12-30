@@ -302,7 +302,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                             <button
                               key={pct}
                               type="button"
-                              className={`wa-btn ${active ? 'wa-btn-primary' : ''}`}
+                              className={`wa-btn ${active ? 'wa-btn-active-soft' : ''}`}
                               style={{ justifyContent: 'center' }}
                               onClick={() => onUpdatePreferences({ uiZoom: z })}
                             >

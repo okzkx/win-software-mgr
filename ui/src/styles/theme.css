@@ -1,4 +1,4 @@
-/* WinAtlas 双轨三主题变量体系（严格收口在 .wa-root 命名空间，语义徽章与代码底色全部用 color-mix() 动态派生） */
+/* 电脑应用管理（WinAtlas）双轨三主题变量体系（暖纸默认 / 深色 / 浅白，严格收口在 .wa-root 命名空间） */
 
 html,
 body,
@@ -17,10 +17,10 @@ html[data-theme='dark'] #root {
   background: var(--color-background-primary, #121418);
 }
 
-html[data-theme='warm_beige'],
-html[data-theme='warm_beige'] body,
-html[data-theme='warm_beige'] #root {
-  background: var(--color-background-primary, #fbf8ee);
+html[data-theme='clean_white'],
+html[data-theme='clean_white'] body,
+html[data-theme='clean_white'] #root {
+  background: #f8f9fb;
 }
 
 /* 去除鼠标点击原生粗黑框，保留键盘无障碍 :focus-visible 柔和墨蓝光环 */
@@ -31,6 +31,7 @@ html[data-theme='warm_beige'] #root {
 button:focus-visible,
 [role='button']:focus-visible,
 [role='tab']:focus-visible,
+[role='menuitem']:focus-visible,
 a:focus-visible,
 input:focus-visible,
 select:focus-visible,
@@ -39,13 +40,15 @@ textarea:focus-visible {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #1b568e) 36%, transparent);
 }
 
+/* 暖纸浅色（默认推荐）：顶栏与侧栏均由 --bg-elevated 与 --bg-canvas 派生，彻底防 SEP-1865 宿主漂白 */
 .wa-root,
 .wa-root[data-theme='light'] {
   --bg-canvas: var(--color-background-primary, #f8f4d8);
   --bg-surface: var(--color-background-secondary, #fcfcf3);
   --bg-elevated: var(--color-background-tertiary, #efe9ca);
-  --bg-topbar: color-mix(in srgb, var(--bg-elevated) 55%, var(--bg-canvas));
-  --bg-rail: color-mix(in srgb, var(--bg-surface) 45%, var(--bg-canvas));
+  --bg-topbar: color-mix(in srgb, var(--bg-elevated) 62%, var(--bg-canvas));
+  --bg-rail: color-mix(in srgb, var(--bg-elevated) 44%, var(--bg-canvas));
+  --bg-rail-panel: color-mix(in srgb, var(--bg-rail) 86%, var(--bg-elevated));
   --bg-statusbar: var(--bg-elevated);
   --bg-card: var(--bg-surface);
   --bg-input: var(--bg-surface);
@@ -60,7 +63,7 @@ textarea:focus-visible {
 
   --border: var(--color-border-primary, #ddd6b8);
   --border-subtle: var(--color-border-secondary, #eae4ca);
-  --border-strong: color-mix(in srgb, var(--fg-primary) 22%, var(--border));
+  --border-strong: color-mix(in srgb, var(--fg-primary) 20%, var(--border));
 
   --accent: var(--color-text-info, #1b568e);
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
@@ -72,7 +75,7 @@ textarea:focus-visible {
   --st-info: #0c6b9a;
   --st-info-bg: color-mix(in srgb, var(--st-info) 12%, transparent);
   --st-danger: var(--color-text-danger, #c23030);
-  --st-danger-bg: color-mix(in srgb, var(--st-danger) 12%, transparent);
+  --st-danger-bg: color-mix(in srgb, var(--st-danger) 13%, transparent);
   --st-muted: #65635a;
   --st-muted-bg: color-mix(in srgb, var(--st-muted) 12%, transparent);
 
@@ -97,15 +100,17 @@ textarea:focus-visible {
   --backdrop: rgba(42, 36, 18, 0.36);
 }
 
+/* 深色模式：低眩光炭黑画布配 6 级暗面与晴蓝主色 */
 .wa-root[data-theme='dark'] {
   --bg-canvas: var(--color-background-primary, #121418);
   --bg-surface: var(--color-background-secondary, #181b21);
   --bg-elevated: var(--color-background-tertiary, #20242d);
-  --bg-topbar: color-mix(in srgb, var(--bg-surface) 82%, var(--bg-canvas));
-  --bg-rail: color-mix(in srgb, var(--bg-surface) 65%, var(--bg-canvas));
-  --bg-statusbar: color-mix(in srgb, var(--bg-surface) 75%, var(--bg-canvas));
-  --bg-card: var(--bg-surface);
-  --bg-input: color-mix(in srgb, var(--bg-canvas) 65%, var(--bg-surface));
+  --bg-topbar: color-mix(in srgb, var(--bg-surface) 72%, var(--bg-canvas));
+  --bg-rail: color-mix(in srgb, var(--bg-surface) 72%, var(--bg-canvas));
+  --bg-rail-panel: color-mix(in srgb, var(--bg-rail) 86%, var(--bg-elevated));
+  --bg-statusbar: color-mix(in srgb, var(--bg-surface) 54%, var(--bg-canvas));
+  --bg-card: color-mix(in srgb, var(--bg-elevated) 62%, var(--bg-surface));
+  --bg-input: color-mix(in srgb, var(--bg-canvas) 66%, var(--bg-surface));
   --bg-track: color-mix(in srgb, var(--fg-primary) 12%, var(--bg-elevated));
   --bg-hover: color-mix(in srgb, var(--fg-primary) 6%, transparent);
   --bg-selected: color-mix(in srgb, var(--accent) 16%, transparent);
@@ -143,48 +148,62 @@ textarea:focus-visible {
   --backdrop: rgba(4, 6, 10, 0.62);
 }
 
-.wa-root[data-theme='warm_beige'] {
-  --bg-canvas: var(--color-background-primary, #fbf8ee);
-  --bg-surface: var(--color-background-secondary, #fffdf7);
-  --bg-elevated: var(--color-background-tertiary, #efe6ce);
-  --bg-topbar: #f2ead6;
-  --bg-rail: #f5efe0;
-  --bg-statusbar: #efe6ce;
-  --bg-card: #fffdf7;
-  --bg-input: #fffdf8;
-  --bg-track: #e6dbb8;
-  --bg-hover: color-mix(in srgb, var(--fg-primary) 5.5%, transparent);
-  --bg-selected: color-mix(in srgb, var(--accent) 13%, transparent);
+/* 浅白模式（clean_white）：雾白顶栏/侧栏 + 素净浅白画布 + 纯白正向浮卡 + 细腻冷灰边 */
+.wa-root[data-theme='clean_white'] {
+  --bg-canvas: #f8f9fb;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eaeef4;
+  --bg-topbar: #f0f3f7;
+  --bg-rail: #f2f4f8;
+  --bg-rail-panel: color-mix(in srgb, var(--bg-rail) 86%, var(--bg-elevated));
+  --bg-statusbar: #edf0f5;
+  --bg-card: #ffffff;
+  --bg-input: #ffffff;
+  --bg-track: #dfe5ee;
+  --bg-hover: color-mix(in srgb, var(--fg-primary) 4.8%, transparent);
+  --bg-selected: color-mix(in srgb, var(--accent) 11%, transparent);
 
-  --fg-primary: var(--color-text-primary, #252017);
-  --fg-secondary: var(--color-text-secondary, #5a503e);
-  --fg-muted: var(--color-text-tertiary, #827660);
-  --fg-on-accent: #fffdf8;
+  --fg-primary: #1a1d22;
+  --fg-secondary: #4f5664;
+  --fg-muted: #7b8392;
+  --fg-on-accent: #ffffff;
 
-  --border: var(--color-border-primary, #e1d6b8);
-  --border-subtle: var(--color-border-secondary, #ebe1c9);
-  --border-strong: #c4b288;
+  --border: #dce1e9;
+  --border-subtle: #e8ecf2;
+  --border-strong: #c3cad6;
 
-  --accent: var(--color-text-info, #1e6a9e);
-  --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+  --accent: #1f5fa6;
+  --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
 
-  --st-ok: var(--color-text-success, #157a55);
-  --st-ok-bg: color-mix(in srgb, var(--st-ok) 12%, transparent);
-  --st-warn: var(--color-text-warning, #a8600b);
-  --st-warn-bg: color-mix(in srgb, var(--st-warn) 13%, transparent);
-  --st-info: #1e6a9e;
-  --st-info-bg: color-mix(in srgb, var(--st-info) 12%, transparent);
-  --st-danger: var(--color-text-danger, #be2a46);
-  --st-danger-bg: color-mix(in srgb, var(--st-danger) 12%, transparent);
-  --st-muted: #766a55;
-  --st-muted-bg: color-mix(in srgb, var(--st-muted) 12%, transparent);
+  --st-ok: #157f56;
+  --st-ok-bg: color-mix(in srgb, var(--st-ok) 11%, transparent);
+  --st-warn: #b05a0c;
+  --st-warn-bg: color-mix(in srgb, var(--st-warn) 12%, transparent);
+  --st-info: #0f6ca3;
+  --st-info-bg: color-mix(in srgb, var(--st-info) 11%, transparent);
+  --st-danger: #c42b3c;
+  --st-danger-bg: color-mix(in srgb, var(--st-danger) 11%, transparent);
+  --st-muted: #666e7d;
+  --st-muted-bg: color-mix(in srgb, var(--st-muted) 11%, transparent);
 
-  --code-bg: color-mix(in srgb, var(--fg-primary) 3.5%, var(--bg-surface));
-  --code-header-bg: color-mix(in srgb, var(--fg-primary) 6.5%, var(--bg-surface));
-  --inline-code-bg: color-mix(in srgb, var(--fg-primary) 7%, transparent);
+  --code-bg: color-mix(in srgb, var(--fg-primary) 3%, var(--bg-canvas));
+  --code-header-bg: color-mix(in srgb, var(--fg-primary) 5.5%, var(--bg-canvas));
+  --inline-code-bg: color-mix(in srgb, var(--fg-primary) 6%, transparent);
 
-  --shadow-card: 0 1px 2px rgba(58, 50, 26, 0.12), 0 1px 0 rgba(58, 50, 26, 0.05);
-  --shadow-card-hover: 0 6px 16px rgba(58, 50, 26, 0.14), 0 1px 3px rgba(58, 50, 26, 0.07);
-  --shadow-pop: 0 12px 28px rgba(38, 33, 24, 0.16), 0 1px 3px rgba(38, 33, 24, 0.09);
-  --backdrop: rgba(38, 33, 24, 0.42);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 1px rgba(15, 23, 42, 0.03);
+  --shadow-card-hover: 0 6px 18px rgba(15, 23, 42, 0.09), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --shadow-pop: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.07);
+  --backdrop: rgba(15, 23, 42, 0.28);
+}
+
+/* 主题切换瞬间短暂平滑过渡，绝不常驻 * { transition } */
+.wa-root.is-theme-switching,
+.wa-root.is-theme-switching .wa-topbar,
+.wa-root.is-theme-switching .wa-sidebar,
+.wa-root.is-theme-switching .wa-main,
+.wa-root.is-theme-switching .wa-inspector,
+.wa-root.is-theme-switching .wa-statusbar,
+.wa-root.is-theme-switching .wa-card,
+.wa-root.is-theme-switching .wa-folder-card {
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
 }
