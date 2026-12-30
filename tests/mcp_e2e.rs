@@ -545,3 +545,50 @@ fn real_mcp_subprocess_supports_sep1865_app_embed_and_isolated_data_dir() {
     let status = client.shutdown_and_wait();
     assert!(status.success());
 }
+
+#[test]
+fn real_binary_headless_cli_help_version_self_check_and_empty_data_dir_guard() {
+    let bin = env!("CARGO_BIN_EXE_win-software-mgr-mcp");
+    let tmp = TempDir::new().unwrap();
+
+    // 1. --help 与 --version
+    let help = Command::new(bin).arg("--help").output().unwrap();
+    assert!(help.status.success());
+    let help_txt = String::from_utf8(help.stdout).unwrap();
+    assert!(help_txt.contains("folders") && help_txt.contains("--self-check"));
+
+    let ver = Command::new(bin).arg("--version").output().unwrap();
+    assert!(ver.status.success());
+    assert!(String::from_utf8(ver.stdout).unwrap().contains("win-software-mgr-mcp"));
+
+    // 2. --self-check --json + 空 --data_dir= 绝不向当前工作目录写 preferences.json
+    let empty_cwd = tmp.path().join("clean_cwd");
+    std::fs::create_dir_all(&empty_cwd).unwrap();
+    let check = Command::new(bin)
+        .current_dir(&empty_cwd)
+        .args(["--self-check", "--json", "--data_dir="])
+        .output()
+        .unwrap();
+    assert!(check.status.success());
+    let parsed: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["sharingNativePrefs"], true);
+    assert!(
+        !empty_cwd.join("preferences.json").exists(),
+        "空 --data_dir= 严禁向工作目录写入 preferences.json"
+    );
+
+    // 3. 显式 --data-dir 隔离检查
+    let iso_dir = tmp.path().join("iso_prefs");
+    let check_iso = Command::new(bin)
+        .args([
+            "--self-check",
+            "--json",
+            &format!("--data-dir={}", iso_dir.to_string_lossy()),
+        ])
+        .output()
+        .unwrap();
+    assert!(check_iso.status.success());
+    let parsed_iso: Value = serde_json::from_slice(&check_iso.stdout).unwrap();
+    assert_eq!(parsed_iso["sharingNativePrefs"], false);
+}

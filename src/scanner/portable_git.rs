@@ -294,10 +294,73 @@ fn dir_has_subdirs(dir: &Path) -> bool {
 
 /// 在目录顶层（及 bin 子目录）寻找最可能的主可执行文件
 pub fn find_primary_executable(dir: &Path, preferred_name: &str) -> Option<PathBuf> {
+    find_executable_in_subdirs(dir, preferred_name, &[PathBuf::new(), PathBuf::from("bin")])
+}
+
+/// 在用户显式添加的自定义目录子工程中查找主可执行文件（覆盖常见发布输出子目录，严禁扫描 debug/deps）
+pub fn find_custom_app_executable(dir: &Path, preferred_name: &str) -> Option<PathBuf> {
+    find_executable_in_subdirs(
+        dir,
+        preferred_name,
+        &[
+            PathBuf::new(),
+            PathBuf::from("bin"),
+            PathBuf::from("dist"),
+            PathBuf::from("release"),
+            PathBuf::from("out"),
+            PathBuf::from("target").join("release"),
+            PathBuf::from("src-tauri").join("target").join("release"),
+        ],
+    )
+}
+
+/// 判断目录顶层是否包含明确的应用/研发工程清单文件（用于用户显式添加的自定义应用目录）
+pub fn has_app_project_manifest(dir: &Path) -> bool {
+    const MANIFEST_FILES: &[&str] = &[
+        "package.json",
+        "Cargo.toml",
+        "pyproject.toml",
+        "plugin.json",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+    ];
+    if MANIFEST_FILES.iter().any(|name| dir.join(name).is_file()) {
+        return true;
+    }
+    if dir.join("src-tauri").join("tauri.conf.json").is_file() {
+        return true;
+    }
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten().take(48) {
+            let p = entry.path();
+            if p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("sln") || e.eq_ignore_ascii_case("csproj"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn find_executable_in_subdirs(
+    dir: &Path,
+    preferred_name: &str,
+    rel_subdirs: &[PathBuf],
+) -> Option<PathBuf> {
     let preferred_lower = preferred_name.to_ascii_lowercase();
     let mut candidates: Vec<PathBuf> = Vec::new();
 
-    for search_dir in [dir.to_path_buf(), dir.join("bin")] {
+    for rel in rel_subdirs {
+        let search_dir = if rel.as_os_str().is_empty() {
+            dir.to_path_buf()
+        } else {
+            dir.join(rel)
+        };
         let Ok(entries) = std::fs::read_dir(&search_dir) else {
             continue;
         };
@@ -318,6 +381,8 @@ pub fn find_primary_executable(dir: &Path, preferred_name: &str) -> Option<PathB
                     || fname.contains("crash")
                     || fname.contains("helper")
                     || fname.contains("updater")
+                    || fname.starts_with("build-script")
+                    || looks_like_installer_filename(&fname)
                 {
                     continue;
                 }

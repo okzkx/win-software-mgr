@@ -40,7 +40,8 @@ use crate::scanner::filesystem::{
     build_scan_roots, scan_additional_install_dirs, scan_file_units_with_exclusions,
 };
 use crate::scanner::portable_git::{
-    discover_package_manager_apps, find_primary_executable, looks_like_installer_filename,
+    discover_package_manager_apps, find_custom_app_executable, find_primary_executable,
+    has_app_project_manifest, looks_like_installer_filename,
 };
 use crate::scanner::services_startup::{ServiceOrStartupEntry, discover_services_and_startup};
 use crate::scanner::shortcut_pe::{ResolvedShortcut, scan_shortcuts_in_dirs};
@@ -807,19 +808,26 @@ fn promote_portable_and_git_apps(file_units: &[FileUnit], apps: &mut Vec<AppReco
     }
 
     for unit in file_units {
-        if !unit.is_dir || !unit.has_executable {
+        if !unit.is_dir {
             continue;
         }
         // 只在安装根、下载目录、桌面或自定义目录里把未知可执行目录识别为便携应用；AppData 里的保持作为归属/残留判定
-        let eligible_root = matches!(
-            unit.root_kind,
-            ScanRootKind::ProgramFiles
-                | ScanRootKind::UserPrograms
-                | ScanRootKind::Downloads
-                | ScanRootKind::Desktop
-                | ScanRootKind::CustomDirectory
-        );
+        let is_custom_root = unit.root_kind == ScanRootKind::CustomDirectory;
+        let eligible_root = is_custom_root
+            || matches!(
+                unit.root_kind,
+                ScanRootKind::ProgramFiles
+                    | ScanRootKind::UserPrograms
+                    | ScanRootKind::Downloads
+                    | ScanRootKind::Desktop
+            );
         if !eligible_root {
+            continue;
+        }
+        if !unit.has_executable
+            && !(is_custom_root
+                && (unit.git_info.is_some() || has_app_project_manifest(Path::new(&unit.path))))
+        {
             continue;
         }
 
@@ -834,14 +842,22 @@ fn promote_portable_and_git_apps(file_units: &[FileUnit], apps: &mut Vec<AppReco
             continue;
         }
 
-        let Some(main_exe) = find_primary_executable(Path::new(&unit.path), &unit.name) else {
-            continue;
+        let main_exe = if is_custom_root {
+            find_custom_app_executable(Path::new(&unit.path), &unit.name)
+        } else {
+            find_primary_executable(Path::new(&unit.path), &unit.name)
         };
-        let exe_name = main_exe
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if looks_like_installer_filename(&exe_name) {
+        if let Some(ref exe) = main_exe {
+            let exe_name = exe
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if looks_like_installer_filename(&exe_name) {
+                continue;
+            }
+        } else if !(is_custom_root
+            && (unit.git_info.is_some() || has_app_project_manifest(Path::new(&unit.path))))
+        {
             continue;
         }
 
@@ -863,6 +879,7 @@ fn promote_portable_and_git_apps(file_units: &[FileUnit], apps: &mut Vec<AppReco
             continue;
         }
 
+        let exe_str = main_exe.map(|p| p.to_string_lossy().to_string());
         let mut app = AppRecord {
             id: id.clone(),
             name: display_name,
@@ -877,8 +894,8 @@ fn promote_portable_and_git_apps(file_units: &[FileUnit], apps: &mut Vec<AppReco
             function_overridden: false,
             function_reason: String::new(),
             install_location: Some(unit.path.clone()),
-            executable_path: Some(main_exe.to_string_lossy().to_string()),
-            icon_path: Some(main_exe.to_string_lossy().to_string()),
+            executable_path: exe_str.clone(),
+            icon_path: exe_str,
             icon_index: 0,
             uninstall_command: None,
             install_date: None,
