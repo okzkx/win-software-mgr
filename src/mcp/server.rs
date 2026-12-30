@@ -220,7 +220,7 @@ impl McpServer {
                     "name": "winatlas",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                "instructions": "WinAtlas（视界清册）本机 Windows 软件与全盘文件归属分析 MCP 服务。请优先通过只读工具核实空间占比、目录树与文件归属证据链。"
+                "instructions": "电脑应用管理（WinAtlas）本机 Windows 软件与全盘文件归属分析 MCP 服务。请优先通过只读工具核实空间占比、目录树与文件归属证据链。"
             }),
         )
     }

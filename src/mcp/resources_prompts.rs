@@ -18,7 +18,7 @@ pub fn list_resources() -> Value {
         "resources": [
             {
                 "uri": APP_RESOURCE_URI,
-                "name": "WinAtlas（视界清册）工作台 UI",
+                "name": "电脑应用管理（WinAtlas）工作台 UI",
                 "description": "Self-contained interactive Windows software & full-disk file attribution workbench for app-platform and Antigravity MCP Apps.",
                 "mimeType": APP_RESOURCE_MIME,
                 "_meta": {
@@ -252,7 +252,7 @@ pub fn get_prompt(name: &str, args: Option<&Value>) -> Result<Value, String> {
     }
 }
 
-const SAFETY_POLICY_MARKDOWN: &str = r#"# WinAtlas（视界清册）AI 助手磁盘治理安全红线
+const SAFETY_POLICY_MARKDOWN: &str = r#"# 电脑应用管理（WinAtlas）AI 助手磁盘治理安全红线
 
 本 MCP 服务仅运行在本机标准输入输出（`stdio`）通道，旨在协助用户**看清硬盘归属、有序归档杂乱文件、在安全护栏下清理冗余垃圾**。所有接入的 AI 助手必须无条件遵守以下红线：
 

@@ -68,7 +68,7 @@ const WinAtlasMcpAppShell: React.FC = () => {
       timeoutId = window.setTimeout(() => {
         if (!disposed) {
           setError(
-            '当前页面直接运行在独立标签页中，未连接到 app-platform 或 Antigravity MCP App 宿主。请在 app-platform 或 Antigravity 中打开「WinAtlas · 视界清册」。',
+            '当前页面直接运行在独立标签页中，未连接到 app-platform 或 Antigravity MCP App 宿主。请在 app-platform 或 Antigravity 中打开「电脑应用管理」。',
           );
         }
       }, 2500);
@@ -108,7 +108,7 @@ const WinAtlasMcpAppShell: React.FC = () => {
         style={{ alignItems: 'center', justifyContent: 'center', padding: 24 }}
       >
         <div className="wa-card" style={{ maxWidth: 460 }}>
-          <div className="wa-card-title">WinAtlas · 视界清册 (MCP App)</div>
+          <div className="wa-card-title">电脑应用管理 (MCP App)</div>
           <div style={{ fontSize: 12.5, color: 'var(--fg-secondary)' }}>{error}</div>
         </div>
       </div>

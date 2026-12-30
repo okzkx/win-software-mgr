@@ -1,4 +1,4 @@
-//! WinAtlas（视界清册）Tauri v2 桌面薄壳入口：
+//! 电脑应用管理（WinAtlas）Tauri v2 桌面薄壳入口：
 //! 组装纯 Rust `WinAtlasService`、在 `setup()` 无闪烁恢复多屏安全窗口边界与原生 WebView 缩放、
 //! 注册扫描进度事件推送与薄命令转发。
 

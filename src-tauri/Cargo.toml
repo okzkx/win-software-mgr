@@ -2,7 +2,7 @@
 name = "win-software-mgr-desktop"
 version = "0.2.0"
 edition = "2024"
-description = "WinAtlas（视界清册）Tauri v2 无边框桌面薄壳"
+description = "电脑应用管理（WinAtlas）Tauri v2 无边框桌面薄壳"
 
 [lib]
 name = "win_software_mgr_desktop_lib"

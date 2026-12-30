@@ -120,7 +120,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         <div className="wa-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontWeight: 700, fontSize: 14 }}>设置中心</span>
-            <span className="wa-badge is-info">WinAtlas v{appVersion}</span>
+            <span className="wa-badge is-info">电脑应用管理 · WinAtlas v{appVersion}</span>
           </div>
           <button
             type="button"

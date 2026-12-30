@@ -1,6 +1,7 @@
 import React from 'react';
 import type { ActiveViewId } from '../types';
 import {
+  IconAppLogo,
   IconApps,
   IconFolder,
   IconGit,
@@ -114,9 +115,11 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         <span className="wa-brand">
-          <span className="wa-brand-mark">W</span>
-          <span>WinAtlas</span>
-          <span className="wa-brand-sub">视界清册</span>
+          <span className="wa-brand-mark">
+            <IconAppLogo size={20} />
+          </span>
+          <span>电脑应用管理</span>
+          <span className="wa-brand-sub">WinAtlas</span>
         </span>
       </div>
 

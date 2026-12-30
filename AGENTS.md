@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本项目 `win-software-mgr`（视界清册 / WinAtlas）是一个基于 **纯 Rust 核心 + Tauri v2 + React/TypeScript + Git** 的 Windows 个人应用与全盘文件归属管理双宿工作台（同时支持独立无边框桌面应用与 `app-platform` / Antigravity SEP-1865 MCP App 原生右侧直显）。
+本项目 `win-software-mgr`（电脑应用管理 / WinAtlas）是一个基于 **纯 Rust 核心 + Tauri v2 + React/TypeScript + Git** 的 Windows 个人应用与全盘文件归属管理双宿工作台（同时支持独立无边框桌面应用与 `app-platform` / Antigravity SEP-1865 MCP App 原生右侧直显）。
 
 ## 工程定位与双宿分层
 - **根纯 Rust 业务核心库（`src/`）**：严禁引入任何 `tauri::*` 或 GUI 框架依赖（由 `scripts/check-arch.mjs` 守卫）。聚合多源软件权威锚点扫描、百万级紧凑目录树、双向交汇 0 B 字节守恒归属引擎、开发缓存/重复大户/回收站专项体检、Git 快照清册、两阶段安全整理与回收站清理、私有偏好 `src/prefs.rs`、统一业务门面 `src/service/` 以及无头 SEP-1865 + AI 磁盘治理 MCP 服务端 `src/bin/win-software-mgr-mcp.rs`。

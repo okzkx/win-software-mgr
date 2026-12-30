@@ -6,7 +6,7 @@ resolver = "2"
 name = "win-software-mgr"
 version = "0.2.0"
 edition = "2024"
-description = "WinAtlas（视界清册）纯 Rust 业务核心库与无头 MCP/CLI 引擎（零 GPUI / 零 Tauri 耦合）"
+description = "电脑应用管理（WinAtlas）纯 Rust 业务核心库与无头 MCP/CLI 引擎（零 GPUI / 零 Tauri 耦合）"
 
 [dependencies]
 anyhow = "1"

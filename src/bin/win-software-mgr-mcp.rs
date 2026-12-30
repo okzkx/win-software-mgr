@@ -1,4 +1,4 @@
-//! WinAtlas（视界清册）纯 Rust 无头入口（零 Tauri / 零 WebView2 / 零 GPUI 依赖）：
+//! 电脑应用管理（WinAtlas）纯 Rust 无头入口（零 Tauri / 零 WebView2 / 零 GPUI 依赖）：
 //! - `--mcp` 或无 CLI 诊断子命令时启动标准 stdio JSON-RPC 2.0 MCP 服务；
 //! - 支持 `--mcp-config-snippet`、`--scan-summary [--verbose]`、`--scan-volume <盘符>`、`--version`。
 

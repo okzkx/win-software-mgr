@@ -31,7 +31,7 @@ pub fn build_mcp_config_snippet(exe_path: &Path) -> Value {
             "winatlas": {
                 "command": exe_str,
                 "args": ["--mcp"],
-                "description": "WinAtlas（视界清册）本机 Windows 软件与全盘文件归属分析、可撤销归档整理与 Windows 回收站安全清理 MCP 服务（无需管理员权限即可常规分析，绝不静默永久删除）"
+                "description": "电脑应用管理（WinAtlas）本机 Windows 软件与全盘文件归属分析、可撤销归档整理与 Windows 回收站安全清理 MCP 服务（无需管理员权限即可常规分析，绝不静默永久删除）"
             }
         }
     })

@@ -1,4 +1,4 @@
-/* WinAtlas（视界清册）主工作台布局与组件样式（严格收口于 .wa-root 命名空间） */
+/* 电脑应用管理（WinAtlas）主工作台布局与组件样式（严格收口于 .wa-root 命名空间） */
 
 .wa-root {
   position: relative;
@@ -115,17 +115,12 @@
 .wa-root .wa-brand-mark {
   width: 20px;
   height: 20px;
-  border-radius: 6px;
-  background: var(--accent);
-  color: var(--fg-on-accent);
+  border-radius: 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-family: var(--font-code);
-  font-size: 11px;
-  font-weight: 700;
   flex-shrink: 0;
-  box-shadow: 0 1px 2px rgba(27, 86, 142, 0.25);
+  filter: drop-shadow(0 1px 1.5px rgba(17, 54, 92, 0.22));
 }
 
 .wa-root .wa-brand-sub {

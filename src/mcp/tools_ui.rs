@@ -56,8 +56,8 @@ pub fn ui_tool_definitions_json() -> Vec<Value> {
 
     out.push(json!({
         "name": "open_winatlas",
-        "title": "视界清册",
-        "description": "打开 WinAtlas（视界清册）Windows 应用与全盘文件归属可视化工作台（支持按功能管理应用、全盘归属目录树、专项体检、Git 快照对比与两阶段回收站安全清理）。",
+        "title": "电脑应用管理",
+        "description": "打开电脑应用管理（WinAtlas）Windows 应用与全盘文件归属可视化工作台（支持按功能管理应用、全盘归属目录树、专项体检、Git 快照对比与两阶段回收站安全清理）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -76,12 +76,12 @@ pub fn ui_tool_definitions_json() -> Vec<Value> {
                 "entrypoints": [
                     {
                         "type": "aux_pane",
-                        "title": "视界清册",
+                        "title": "电脑应用管理",
                         "hideFloatingComposer": true
                     },
                     {
                         "type": "global",
-                        "title": "视界清册"
+                        "title": "电脑应用管理"
                     }
                 ]
             }
@@ -119,7 +119,7 @@ pub fn dispatch_ui_tool(svc: &WinAtlasService, name: &str, args: &Value) -> Opti
             "content": [
                 {
                     "type": "text",
-                    "text": format!("已打开 WinAtlas（视界清册）可视化工作台（视图：{initial_view}）。")
+                    "text": format!("已打开电脑应用管理（WinAtlas）可视化工作台（视图：{initial_view}）。")
                 }
             ],
             "structuredContent": {

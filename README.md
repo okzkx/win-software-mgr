@@ -1,4 +1,4 @@
-# 视界清册
+# 电脑应用管理
 
 > **WinAtlas（win-software-mgr）** · 基于 **纯 Rust 核心 + Tauri v2 + React/TypeScript + Git** 的 Windows 个人应用与全盘文件归属管理工作台。
 

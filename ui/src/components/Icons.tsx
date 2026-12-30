@@ -18,6 +18,42 @@ const base = (size: number, className?: string) => ({
   'aria-hidden': true as const,
 });
 
+export const IconAppLogo: React.FC<IconProps> = ({ size = 20, className }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 128 128"
+    fill="none"
+    className={className}
+    aria-hidden="true"
+  >
+    <defs>
+      <linearGradient id="waLogoBg" x1="8" y1="8" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#1e5f9c" />
+        <stop offset="100%" stopColor="#11365c" />
+      </linearGradient>
+    </defs>
+    <rect
+      x="6"
+      y="6"
+      width="116"
+      height="116"
+      rx="28"
+      fill="url(#waLogoBg)"
+      stroke="#f8f4d8"
+      strokeOpacity="0.88"
+      strokeWidth="4"
+    />
+    <rect x="56" y="83" width="16" height="14" rx="2" fill="#e5dfc6" />
+    <rect x="38" y="95" width="52" height="9" rx="4.5" fill="#fcfcf3" />
+    <rect x="21" y="23" width="86" height="63" rx="11" fill="#fcfcf3" />
+    <rect x="28" y="30" width="72" height="49" rx="6" fill="#133b63" />
+    <rect x="34" y="36" width="28" height="37" rx="4.5" fill="#f8f4d8" />
+    <rect x="66" y="36" width="28" height="16.5" rx="4" fill="#34d399" />
+    <rect x="66" y="56.5" width="28" height="16.5" rx="4" fill="#f5b841" />
+  </svg>
+);
+
 export const IconSidebar: React.FC<IconProps> = ({ size = 14, className }) => (
   <svg {...base(size, className)}>
     <rect x="2" y="2.5" width="12" height="11" rx="1.8" />

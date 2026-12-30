@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "WinAtlas（视界清册）Windows 应用与全盘文件归属管理工作台前端（Tauri v2 + SEP-1865 MCP App 双宿复用）",
+  "description": "电脑应用管理（WinAtlas）Windows 应用与全盘文件归属管理工作台前端（Tauri v2 + SEP-1865 MCP App 双宿复用）",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
