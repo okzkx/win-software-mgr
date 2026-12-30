@@ -1,6 +1,7 @@
 //! 扫描总控模块：聚合注册表、快捷方式、包管理器、便携目录与文件系统单元，再交给分类归属引擎。
 
 pub mod anchors;
+pub mod app_icon;
 pub mod appx;
 pub mod authenticode;
 pub mod file_associations;
