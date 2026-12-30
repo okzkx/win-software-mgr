@@ -4,8 +4,8 @@ kind: step
 id: 9
 title: 应用图标与按文件夹分类应用
 milestone: M9
-status: planned
-status_label: 已立案待开工
+status: in_progress
+status_label: 施工中
 summary: 补齐 Windows 真实应用图标按需提取，并新增以真实文件夹路径分组展示应用与孤立残留的视图（零用途注释、支持快捷添加自定义目录）
 updated_at: "2026-12-31"
 docs:
@@ -16,7 +16,7 @@ docs:
 
 # 步骤 9：应用图标与按文件夹分类应用
 
-> 状态：**⬜ 已立案待开工（2026-12-31）** ｜ 对应[执行路线图](../学习目标实现步骤.md)
+> 状态：**🚧 施工中（2026-12-31 启动）** ｜ 对应[执行路线图](../学习目标实现步骤.md)
 
 让电脑应用管理（WinAtlas）同时具备「真机应用图标」与「按文件夹看应用和残留」两项高频日常能力：每一个已识别应用在列表、总览与右侧详情里都展示真实 Windows 程序图标，同时可以直接按实际所在文件夹（例如 `C:\Program Files`、`C:\Program Files (x86)`、`D:\Workspace\GithubSelf`、`D:\Workspace\Github`、`C:\Users\...\AppData\Local` 等）一眼看清每个目录里装着哪些应用、哪些目录里留着卸载残留。
 
