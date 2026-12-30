@@ -17,6 +17,8 @@ pub struct AppxPackageRecord {
     pub version: Option<String>,
     pub install_location: Option<PathBuf>,
     pub sandbox_dir: Option<PathBuf>,
+    /// 从 AppxManifest.xml 解析出的应用图标文件（兼容 scale / targetsize 变体）
+    pub logo_path: Option<PathBuf>,
     pub is_framework: bool,
 }
 
@@ -152,6 +154,106 @@ pub fn infer_publisher_from_package_name(package_name: &str) -> Option<String> {
 /// 根据 `PackageFamilyName` 拼出 `%LOCALAPPDATA%\Packages\<Family>` 沙箱路径
 pub fn resolve_sandbox_dir(local_app_data: &Path, family_name: &str) -> PathBuf {
     local_app_data.join("Packages").join(family_name)
+}
+
+/// 从商店应用安装目录的 `AppxManifest.xml` 提取最清晰的应用图标文件（支持 MRT scale/targetsize 变体）
+pub fn resolve_appx_logo_path(install_dir: &Path) -> Option<PathBuf> {
+    let manifest_path = install_dir.join("AppxManifest.xml");
+    let meta = std::fs::metadata(&manifest_path).ok()?;
+    if meta.len() == 0 || meta.len() > 512 * 1024 {
+        return None;
+    }
+    let xml = std::fs::read_to_string(&manifest_path).ok()?;
+    let rel_candidates = extract_manifest_logo_refs(&xml);
+    for rel in rel_candidates {
+        if let Some(found) = resolve_mrt_asset_file(install_dir, &rel) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn extract_manifest_logo_refs(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for attr in [
+        "Square44x44Logo=\"",
+        "Square150x150Logo=\"",
+        "Square71x71Logo=\"",
+        "Logo=\"",
+    ] {
+        if let Some(start) = xml.find(attr) {
+            let rest = &xml[start + attr.len()..];
+            if let Some(end) = rest.find('"') {
+                let val = rest[..end].trim();
+                if !val.is_empty() && !out.iter().any(|s| s == val) {
+                    out.push(val.to_string());
+                }
+            }
+        }
+    }
+    if let Some(open) = xml.find("<Logo>") {
+        let rest = &xml[open + "<Logo>".len()..];
+        if let Some(close) = rest.find("</Logo>") {
+            let val = rest[..close].trim();
+            if !val.is_empty() && !out.iter().any(|s| s == val) {
+                out.push(val.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn resolve_mrt_asset_file(install_dir: &Path, rel_ref: &str) -> Option<PathBuf> {
+    let normalized = rel_ref.replace('/', "\\");
+    let exact = install_dir.join(&normalized);
+    if exact.is_file() {
+        return Some(exact);
+    }
+    let parent = exact.parent()?;
+    let stem = exact.file_stem()?.to_string_lossy().to_ascii_lowercase();
+    let ext = exact
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+
+    let entries = std::fs::read_dir(parent).ok()?;
+    let prefix = format!("{stem}.");
+    let mut best: Option<(i32, PathBuf)> = None;
+
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !fname.starts_with(&prefix) || !fname.ends_with(&format!(".{ext}")) {
+            continue;
+        }
+        let mut score = 10i32;
+        if fname.contains("targetsize-48") {
+            score += 60;
+        } else if fname.contains("targetsize-32") || fname.contains("targetsize-64") {
+            score += 50;
+        } else if fname.contains("scale-200") {
+            score += 45;
+        } else if fname.contains("scale-150") || fname.contains("scale-125") {
+            score += 35;
+        } else if fname.contains("scale-100") {
+            score += 30;
+        }
+        if fname.contains("contrast-") {
+            score -= 40;
+        }
+        if fname.contains("altform-unplated") {
+            score += 12;
+        }
+        if best.as_ref().is_none_or(|(s, _)| score > *s) {
+            best = Some((score, p));
+        }
+    }
+
+    best.map(|(_, p)| p)
 }
 
 /// 只读采集当前用户已安装的微软商店 AppX/MSIX 应用列表（绝不修改权限或触发提权）
@@ -304,6 +406,7 @@ pub fn discover_appx_packages() -> Vec<AppxPackageRecord> {
             .as_deref()
             .map(|base| resolve_sandbox_dir(base, &family_name))
             .filter(|p| p.is_dir());
+        let logo_path = root_folder.as_deref().and_then(resolve_appx_logo_path);
 
         records.push(AppxPackageRecord {
             package_full_name: full_name,
@@ -314,6 +417,7 @@ pub fn discover_appx_packages() -> Vec<AppxPackageRecord> {
             version,
             install_location: root_folder,
             sandbox_dir,
+            logo_path,
             is_framework,
         });
     }
@@ -352,6 +456,30 @@ mod tests {
 
         assert!(is_framework_package("Microsoft.VCLibs.140.00.UWPDesktop"));
         assert!(is_framework_package("Microsoft.UI.Xaml.2.8"));
+    }
+
+    #[test]
+    fn resolves_appx_manifest_mrt_logo_variant() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let assets = tmp.path().join("Assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(
+            tmp.path().join("AppxManifest.xml"),
+            r#"<Package><Applications><Application><uap:VisualElements Square44x44Logo="Assets\AppIcon.png" /></Application></Applications></Package>"#,
+        )
+        .unwrap();
+        std::fs::write(assets.join("AppIcon.scale-100.png"), b"png100").unwrap();
+        std::fs::write(assets.join("AppIcon.targetsize-48_altform-unplated.png"), b"png48").unwrap();
+        std::fs::write(assets.join("AppIcon.contrast-black_scale-200.png"), b"pngcb").unwrap();
+
+        let resolved = resolve_appx_logo_path(tmp.path()).expect("应解析出 MRT 图标变体");
+        assert!(
+            resolved
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("targetsize-48")
+        );
     }
 
     #[cfg(target_os = "windows")]

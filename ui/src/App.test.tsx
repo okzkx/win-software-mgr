@@ -58,6 +58,26 @@ function createMockBootstrap(prefsOverride?: Partial<AppPreferences>): Bootstrap
         fileCount: 120,
       },
     ],
+    folderBuckets: [
+      {
+        folderKey: 'd:\\',
+        folderPath: 'D:\\',
+        groupKind: 'apps',
+        isCustomDirectory: false,
+        appCount: 1,
+        residueCount: 0,
+        totalBytes: 900_000_000,
+      },
+      {
+        folderKey: 'c:\\users\\demo\\appdata\\local',
+        folderPath: 'C:\\Users\\Demo\\AppData\\Local',
+        groupKind: 'residue',
+        isCustomDirectory: false,
+        appCount: 0,
+        residueCount: 1,
+        totalBytes: 250_000_000,
+      },
+    ],
     topApps: [
       {
         id: 'steam',
@@ -268,6 +288,45 @@ function createMockTransport(boot: BootstrapDto): WinAtlasTransport {
       maxItemBytes: 900_000_000,
       hasMore: false,
     }),
+    listAppFolders: vi.fn().mockResolvedValue({
+      groups: [
+        {
+          folderKey: 'd:\\',
+          folderPath: 'D:\\',
+          groupKind: 'apps',
+          isCustomDirectory: false,
+          appCount: 1,
+          residueCount: 0,
+          appBytes: 900_000_000,
+          residueBytes: 0,
+          totalBytes: 900_000_000,
+          apps: boot.overview?.topApps ?? [],
+          residueUnits: [],
+        },
+        {
+          folderKey: 'c:\\users\\demo\\appdata\\local',
+          folderPath: 'C:\\Users\\Demo\\AppData\\Local',
+          groupKind: 'residue',
+          isCustomDirectory: false,
+          appCount: 0,
+          residueCount: 1,
+          appBytes: 0,
+          residueBytes: 250_000_000,
+          totalBytes: 250_000_000,
+          apps: [],
+          residueUnits: boot.overview?.topNonAppUnits ?? [],
+        },
+      ],
+      totalFolders: 2,
+      totalApps: 1,
+      totalResidueUnits: 1,
+      totalAppBytes: 900_000_000,
+      totalResidueBytes: 250_000_000,
+      maxItemBytes: 900_000_000,
+    }),
+    getAppIcons: vi.fn().mockResolvedValue({
+      steam: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    }),
     listFileUnits: vi.fn().mockResolvedValue({
       items: boot.overview?.topNonAppUnits ?? [],
       totalMatched: 1,
@@ -336,6 +395,7 @@ function createMockTransport(boot: BootstrapDto): WinAtlasTransport {
       recovery_hint: '可在 Windows 回收站中还原',
     }),
     revealPath: vi.fn().mockResolvedValue(undefined),
+    openInTerminal: vi.fn().mockResolvedValue(undefined),
     launchApp: vi.fn().mockResolvedValue(undefined),
     openCatalogFolder: vi.fn().mockResolvedValue(undefined),
     getPreferences: vi.fn().mockResolvedValue(boot.preferences),
@@ -388,7 +448,7 @@ describe('WinAtlasWorkbench 双宿 UI 契约', () => {
       expect(host.setUiZoom).toHaveBeenCalledWith(1.3);
     });
 
-    fireEvent.click(screen.getByText('深邃夜墨'));
+    fireEvent.click(screen.getByText('深色模式'));
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe('dark');
     });
@@ -449,6 +509,149 @@ describe('WinAtlasWorkbench 双宿 UI 契约', () => {
         true,
         expect.any(String),
       );
+    });
+  });
+
+  it('应用视图默认按文件夹展示应用与残留并批量请求真实图标，支持切回按功能视图', async () => {
+    const boot = createMockBootstrap();
+    const transport = createMockTransport(boot);
+    const host = createMockHost('tauri');
+
+    render(<WinAtlasWorkbench transport={transport} hostBridge={host} />);
+    await waitFor(() => {
+      expect(screen.getByText('已识别应用')).toBeInTheDocument();
+    });
+
+    // 切到应用页签，默认进入按文件夹视图并展示真实路径（不带猜测注释）与残留目录
+    fireEvent.click(screen.getByRole('tab', { name: '应用' }));
+    await waitFor(() => {
+      expect(transport.listAppFolders).toHaveBeenCalled();
+      expect(screen.getByText('按文件夹分类应用与残留')).toBeInTheDocument();
+    });
+    expect(screen.getByText('OldToolCache')).toBeInTheDocument();
+
+    // 批量图标接口在防抖窗口后自动触发
+    await waitFor(() => {
+      expect(transport.getAppIcons).toHaveBeenCalled();
+    });
+
+    // 切到按功能视图
+    fireEvent.click(screen.getByRole('tab', { name: '按功能' }));
+    await waitFor(() => {
+      expect(transport.listApps).toHaveBeenCalled();
+      expect(screen.getByText('按功能分类应用')).toBeInTheDocument();
+    });
+  });
+
+  it('支持切换浅白模式（clean_white）并自动兼容升迁旧版 warm_beige 偏好', async () => {
+    const boot = createMockBootstrap({
+      theme: 'warm_beige' as unknown as AppPreferences['theme'],
+    });
+    const transport = createMockTransport(boot);
+    const host = createMockHost('tauri');
+
+    render(<WinAtlasWorkbench transport={transport} hostBridge={host} />);
+
+    // 旧版 warm_beige 偏好应自动规范化为 clean_white
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe('clean_white');
+    });
+
+    // 打开设置中心切换回暖纸浅色再切浅白模式，关闭时进入 exit 退场态并最终卸载
+    fireEvent.click(screen.getByLabelText('设置中心'));
+    const dialog = await screen.findByRole('dialog', { name: '设置中心' });
+    expect(dialog).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('暖纸浅色'));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe('light');
+    });
+
+    fireEvent.click(screen.getByText('浅白模式'));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe('clean_white');
+    });
+
+    fireEvent.click(screen.getByLabelText('关闭设置中心'));
+    expect(dialog).toHaveAttribute('data-state', 'exit');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '设置中心' })).not.toBeInTheDocument();
+    });
+  });
+
+  it('全局自定义右键菜单在文件夹/空白区弹出、支持在终端中打开，并放行原生输入框', async () => {
+    const boot = createMockBootstrap();
+    const transport = createMockTransport(boot);
+    const host = createMockHost('tauri');
+
+    render(<WinAtlasWorkbench transport={transport} hostBridge={host} />);
+    await waitFor(() => {
+      expect(screen.getByText('已识别应用')).toBeInTheDocument();
+    });
+
+    // 切到按文件夹应用视图
+    fireEvent.click(screen.getByRole('tab', { name: '应用' }));
+    await waitFor(() => {
+      expect(screen.getByText('按文件夹分类应用与残留')).toBeInTheDocument();
+    });
+
+    // 1. 右键点击文件夹卡片（C:\Users\Demo\AppData\Local）应弹出自定义右键菜单
+    const folderHeading = screen.getAllByText('C:\\Users\\Demo\\AppData\\Local')[0];
+    fireEvent.contextMenu(folderHeading);
+    const menu = await screen.findByRole('menu', { name: '上下文操作菜单' });
+    expect(menu).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '在资源管理器中打开' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: '在终端中打开' }));
+    await waitFor(() => {
+      expect(transport.openInTerminal).toHaveBeenCalledWith('C:\\Users\\Demo\\AppData\\Local');
+    });
+
+    // 2. 右键点击原生搜索框应放行原生菜单（不弹出自定义菜单）
+    const searchInput = screen.getByPlaceholderText('筛选文件夹路径、应用名或残留...');
+    fireEvent.contextMenu(searchInput);
+    await waitFor(() => {
+      expect(screen.queryByRole('menu', { name: '上下文操作菜单' })).not.toBeInTheDocument();
+    });
+
+    // 3. 右键点击空白区应弹出兜底菜单
+    fireEvent.contextMenu(screen.getByText('按文件夹分类应用与残留'));
+    await waitFor(() => {
+      expect(screen.getByRole('menu', { name: '上下文操作菜单' })).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: /重新扫描/ })).toBeInTheDocument();
+    });
+  });
+
+  it('右侧检视器提供打开终端与原地 ✓ 已复制 确认反馈', async () => {
+    const boot = createMockBootstrap();
+    const transport = createMockTransport(boot);
+    const host = createMockHost('tauri');
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(<WinAtlasWorkbench transport={transport} hostBridge={host} />);
+    await waitFor(() => {
+      expect(screen.getByText('OldToolCache')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('OldToolCache'));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '打开终端' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '打开终端' }));
+    expect(transport.openInTerminal).toHaveBeenCalledWith(
+      'C:\\Users\\Demo\\AppData\\Local\\OldToolCache',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '复制路径' }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('C:\\Users\\Demo\\AppData\\Local\\OldToolCache');
+      expect(screen.getByRole('button', { name: '✓ 已复制' })).toBeInTheDocument();
     });
   });
 });

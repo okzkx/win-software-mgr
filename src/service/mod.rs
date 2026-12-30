@@ -2,6 +2,7 @@
 //! 同时被 Tauri 桌面壳与 SEP-1865 MCP App 服务端直接复用，保证两宿能力、数据口径与安全护栏 100% 一致。
 
 pub mod dto;
+pub mod folder_groups;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -9,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
 
 use crate::actions::audit_log::AuditLogStore;
 use crate::actions::recycle_bin::{
@@ -16,7 +18,7 @@ use crate::actions::recycle_bin::{
     execute_cleanup_plan,
 };
 use crate::actions::safety::PathSafetyGuard;
-use crate::actions::{launch_executable, reveal_in_explorer};
+use crate::actions::{launch_executable, open_in_terminal, reveal_in_explorer};
 use crate::catalog::git_store::GitCatalogStore;
 use crate::classifier::bloat::build_app_optimization_advice;
 use crate::classifier::boundary::DirectoryBoundaryKind;
@@ -36,6 +38,7 @@ use crate::model::{
 use crate::prefs::{
     AppPreferences, load_preferences, resolve_default_prefs_dir, save_preferences,
 };
+use crate::scanner::app_icon::{AppIconSource, extract_app_icon_data_uri};
 use crate::scanner::{recompute_report_full, run_full_scan_with_progress};
 
 pub use dto::*;
@@ -56,6 +59,7 @@ struct ServiceInner {
     last_error: Mutex<Option<String>>,
     status_notice: Mutex<String>,
     cleanup_plans: Mutex<HashMap<String, CleanupPlan>>,
+    icon_cache: RwLock<HashMap<String, Option<String>>>,
     scan_event_cb: RwLock<Option<ScanEventCallback>>,
 }
 
@@ -103,6 +107,7 @@ impl WinAtlasService {
                 last_error: Mutex::new(None),
                 status_notice: Mutex::new("准备就绪，可开始全盘应用与文件归属扫描".to_string()),
                 cleanup_plans: Mutex::new(HashMap::new()),
+                icon_cache: RwLock::new(HashMap::new()),
                 scan_event_cb: RwLock::new(None),
             }),
         })
@@ -112,6 +117,9 @@ impl WinAtlasService {
     pub fn inject_report_for_test(&self, report: ScanReport) {
         if let Ok(mut guard) = self.inner.report.write() {
             *guard = Some(report);
+        }
+        if let Ok(mut cache) = self.inner.icon_cache.write() {
+            cache.clear();
         }
         self.inner.revision.fetch_add(1, Ordering::SeqCst);
     }
@@ -328,6 +336,9 @@ impl WinAtlasService {
                         if let Ok(mut rg) = svc_worker.inner.report.write() {
                             *rg = Some(report);
                         }
+                        if let Ok(mut ic) = svc_worker.inner.icon_cache.write() {
+                            ic.clear();
+                        }
                         svc_worker.set_notice(notice);
                         svc_worker.bump_revision();
                     }
@@ -357,7 +368,41 @@ impl WinAtlasService {
         let rev = self.inner.revision.load(Ordering::SeqCst);
         let guard = self.inner.report.read().ok()?;
         let report = guard.as_ref()?;
-        Some(build_overview_dto(report, rev))
+        let scope = self
+            .inner
+            .scope_config
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let rules = self
+            .inner
+            .rules
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        Some(build_overview_dto(report, &scope, &rules, rev))
+    }
+
+    pub fn list_app_folders(&self, req: &ListAppFoldersReq) -> ListAppFoldersDto {
+        let Ok(guard) = self.inner.report.read() else {
+            return empty_list_app_folders();
+        };
+        let Some(report) = guard.as_ref() else {
+            return empty_list_app_folders();
+        };
+        let scope = self
+            .inner
+            .scope_config
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let rules = self
+            .inner
+            .rules
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        folder_groups::query_app_folders(report, &scope, &rules, req)
     }
 
     pub fn list_apps(&self, req: &ListAppsReq) -> ListAppsDto {
@@ -1575,8 +1620,83 @@ impl WinAtlasService {
         Ok(exec)
     }
 
+    /// 按需并发提取并缓存指定应用 ID 列表的真实图标（单次最多 128 个，返回 Base64 Data URI）
+    pub fn get_app_icons(&self, app_ids: &[String]) -> HashMap<String, Option<String>> {
+        let mut requested: Vec<String> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for id in app_ids {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed) {
+                requested.push(trimmed.to_string());
+                if requested.len() >= 128 {
+                    break;
+                }
+            }
+        }
+        if requested.is_empty() {
+            return HashMap::new();
+        }
+
+        let mut result: HashMap<String, Option<String>> = HashMap::with_capacity(requested.len());
+        let mut missing_ids: Vec<String> = Vec::new();
+        if let Ok(cache) = self.inner.icon_cache.read() {
+            for id in requested {
+                if let Some(hit) = cache.get(&id) {
+                    result.insert(id, hit.clone());
+                } else {
+                    missing_ids.push(id);
+                }
+            }
+        } else {
+            missing_ids = requested;
+        }
+
+        if missing_ids.is_empty() {
+            return result;
+        }
+
+        let sources: Vec<(String, Option<AppIconSource>)> =
+            if let Ok(guard) = self.inner.report.read() {
+                if let Some(report) = guard.as_ref() {
+                    missing_ids
+                        .into_iter()
+                        .map(|id| {
+                            let src = report.app_by_id(&id).map(AppIconSource::from_app);
+                            (id, src)
+                        })
+                        .collect()
+                } else {
+                    return result;
+                }
+            } else {
+                return result;
+            };
+
+        let extracted: Vec<(String, Option<String>)> = sources
+            .into_par_iter()
+            .map(|(id, src)| {
+                let uri = src.as_ref().and_then(extract_app_icon_data_uri);
+                (id, uri)
+            })
+            .collect();
+
+        if let Ok(mut cache) = self.inner.icon_cache.write() {
+            for (id, uri) in &extracted {
+                cache.insert(id.clone(), uri.clone());
+            }
+        }
+        for (id, uri) in extracted {
+            result.insert(id, uri);
+        }
+        result
+    }
+
     pub fn reveal_path(&self, path: &str) -> Result<()> {
         reveal_in_explorer(path)
+    }
+
+    pub fn open_in_terminal(&self, path: &str) -> Result<()> {
+        open_in_terminal(path)
     }
 
     pub fn launch_app(&self, exe_path: &str) -> Result<()> {
@@ -1661,6 +1781,18 @@ fn empty_list_apps() -> ListAppsDto {
     }
 }
 
+fn empty_list_app_folders() -> ListAppFoldersDto {
+    ListAppFoldersDto {
+        groups: Vec::new(),
+        total_folders: 0,
+        total_apps: 0,
+        total_residue_units: 0,
+        total_app_bytes: 0,
+        total_residue_bytes: 0,
+        max_item_bytes: 1,
+    }
+}
+
 fn empty_list_file_units() -> ListFileUnitsDto {
     ListFileUnitsDto {
         items: Vec::new(),
@@ -1672,7 +1804,7 @@ fn empty_list_file_units() -> ListFileUnitsDto {
     }
 }
 
-fn build_app_list_item(app: &AppRecord) -> AppListItemDto {
+pub(crate) fn build_app_list_item(app: &AppRecord) -> AppListItemDto {
     let missing_install_dir = app.attributed_bytes == 0
         && app
             .install_location
@@ -1700,7 +1832,7 @@ fn build_app_list_item(app: &AppRecord) -> AppListItemDto {
     }
 }
 
-fn build_file_unit_item(unit: &FileUnit) -> FileUnitListItemDto {
+pub(crate) fn build_file_unit_item(unit: &FileUnit) -> FileUnitListItemDto {
     let (
         is_attributed,
         owner_label,
@@ -1773,7 +1905,12 @@ fn build_file_unit_item(unit: &FileUnit) -> FileUnitListItemDto {
     }
 }
 
-fn build_overview_dto(report: &ScanReport, revision: u64) -> OverviewDto {
+fn build_overview_dto(
+    report: &ScanReport,
+    scope_config: &ScanScopeConfig,
+    rules: &UserRules,
+    revision: u64,
+) -> OverviewDto {
     use crate::model::InstallSource;
 
     let portable_count = report
@@ -1866,6 +2003,7 @@ fn build_overview_dto(report: &ScanReport, revision: u64) -> OverviewDto {
         total_file_units: report.file_units.len(),
         function_buckets,
         non_app_buckets,
+        folder_buckets: folder_groups::build_folder_buckets(report, scope_config, rules),
         top_apps,
         top_non_app_units,
         volume_count: report.volume_graphs.len(),
@@ -2045,6 +2183,8 @@ mod tests {
             function_reason: "开发工具".to_string(),
             install_location: Some(r"Z:\Apps\VSCode".to_string()),
             executable_path: Some(r"Z:\Apps\VSCode\Code.exe".to_string()),
+            icon_path: None,
+            icon_index: 0,
             uninstall_command: None,
             install_date: None,
             estimated_registry_bytes: Some(200_000_000),
@@ -2135,10 +2275,20 @@ mod tests {
         assert_eq!(saved.theme, ThemeId::Dark);
         assert_eq!(saved.ui_zoom, 1.3);
 
-        // 2. Apps / FileUnits / DiskTree / Locate
+        // 2. Apps / AppFolders / FileUnits / DiskTree / Locate
         let apps = svc.list_apps(&ListAppsReq::default());
         assert_eq!(apps.total_matched, 1);
         assert_eq!(apps.items[0].id, "vs-code");
+
+        let folders = svc.list_app_folders(&ListAppFoldersReq::default());
+        assert_eq!(folders.total_folders, 1);
+        assert_eq!(folders.total_apps, 1);
+        assert_eq!(folders.groups[0].folder_path, r"Z:\Apps");
+        assert_eq!(
+            boot.overview.as_ref().unwrap().folder_buckets.len(),
+            1,
+            "总览应包含按文件夹轻量化汇总"
+        );
 
         let units = svc.list_file_units(&ListFileUnitsReq {
             include_deep_hits: Some(true),
@@ -2180,5 +2330,73 @@ mod tests {
             .unwrap();
         assert!(commit_res.commit.message.contains("服务层单测快照"));
         assert_eq!(commit_res.catalog_state.commits.len(), 1);
+
+        // 5. On-demand App Icon Extraction & Cache
+        let icons = svc.get_app_icons(&["vs-code".to_string(), "vs-code".to_string()]);
+        assert_eq!(icons.len(), 1);
+        assert!(icons.contains_key("vs-code"));
+        assert_eq!(icons.get("vs-code").and_then(|v| v.as_deref()), None);
+    }
+
+    #[test]
+    fn get_app_icons_extracts_svg_and_caches_result() {
+        let tmp = TempDir::new().unwrap();
+        let app_dir = tmp.path().join("MyIconApp");
+        std::fs::create_dir_all(app_dir.join("assets")).unwrap();
+        let svg_path = app_dir.join("assets").join("logo.svg");
+        std::fs::write(
+            &svg_path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#1b568e"/></svg>"##,
+        )
+        .unwrap();
+
+        let svc = WinAtlasService::new(
+            Some(tmp.path().join("catalog")),
+            Some(tmp.path().join("cache")),
+            Some(tmp.path().join("prefs")),
+        )
+        .unwrap();
+        let mut app = AppRecord {
+            id: "my-icon-app".to_string(),
+            name: "MyIconApp".to_string(),
+            version: None,
+            publisher: None,
+            install_source: InstallSource::Portable,
+            function_category: FunctionCategory::Development,
+            function_overridden: false,
+            function_reason: String::new(),
+            install_location: Some(app_dir.to_string_lossy().into_owned()),
+            executable_path: None,
+            icon_path: None,
+            icon_index: 0,
+            uninstall_command: None,
+            install_date: None,
+            estimated_registry_bytes: None,
+            attributed_bytes: 0,
+            attributed_file_count: 0,
+            attributed_unit_ids: Vec::new(),
+            role_bytes: BTreeMap::new(),
+            shortcuts: Vec::new(),
+            identity_tokens: Vec::new(),
+            git_info: None,
+        };
+        populate_identity_tokens(&mut app);
+        let report = recompute_report(vec![app], Vec::new(), &[], &UserRules::default(), vec![], 1);
+        svc.inject_report_for_test(report);
+
+        let first = svc.get_app_icons(&["my-icon-app".to_string()]);
+        let uri = first
+            .get("my-icon-app")
+            .and_then(|v| v.as_deref())
+            .expect("应成功提取目录内 SVG 图标");
+        assert!(uri.starts_with("data:image/svg+xml;base64,"));
+
+        // 删除源文件后再次查询，应直接命中进程内图标缓存
+        std::fs::remove_file(&svg_path).unwrap();
+        let second = svc.get_app_icons(&["my-icon-app".to_string()]);
+        assert_eq!(
+            second.get("my-icon-app").and_then(|v| v.as_deref()),
+            Some(uri)
+        );
     }
 }

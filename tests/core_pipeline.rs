@@ -42,6 +42,8 @@ fn make_app(
         function_reason: String::new(),
         install_location: install_location.map(str::to_string),
         executable_path: exe.map(str::to_string),
+        icon_path: None,
+        icon_index: 0,
         uninstall_command: None,
         install_date: None,
         estimated_registry_bytes: None,

@@ -13,6 +13,8 @@ import type {
   FileUnitInspectorDto,
   FunctionCategory,
   GitCatalogStateDto,
+  ListAppFoldersDto,
+  ListAppFoldersReq,
   ListAppsDto,
   ListAppsReq,
   ListFileUnitsDto,
@@ -134,6 +136,14 @@ export class McpAppTransport implements WinAtlasTransport {
     return this.callTool<ListAppsDto>('wa_ui_list_apps', { req });
   }
 
+  listAppFolders(req: ListAppFoldersReq): Promise<ListAppFoldersDto> {
+    return this.callTool<ListAppFoldersDto>('wa_ui_list_app_folders', { req });
+  }
+
+  getAppIcons(appIds: string[]): Promise<Record<string, string | null>> {
+    return this.callTool<Record<string, string | null>>('wa_ui_get_app_icons', { appIds });
+  }
+
   listFileUnits(req: ListFileUnitsReq): Promise<ListFileUnitsDto> {
     return this.callTool<ListFileUnitsDto>('wa_ui_list_file_units', { req });
   }
@@ -252,6 +262,10 @@ export class McpAppTransport implements WinAtlasTransport {
 
   revealPath(path: string): Promise<void> {
     return this.callTool<void>('wa_ui_reveal_path', { path });
+  }
+
+  openInTerminal(path: string): Promise<void> {
+    return this.callTool<void>('wa_ui_open_in_terminal', { path });
   }
 
   launchApp(exePath: string): Promise<void> {

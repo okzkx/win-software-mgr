@@ -12,6 +12,8 @@ import type {
   FileUnitInspectorDto,
   FunctionCategory,
   GitCatalogStateDto,
+  ListAppFoldersDto,
+  ListAppFoldersReq,
   ListAppsDto,
   ListAppsReq,
   ListFileUnitsDto,
@@ -34,6 +36,8 @@ export interface WinAtlasTransport {
 
   getOverview(): Promise<OverviewDto | null>;
   listApps(req: ListAppsReq): Promise<ListAppsDto>;
+  listAppFolders(req: ListAppFoldersReq): Promise<ListAppFoldersDto>;
+  getAppIcons(appIds: string[]): Promise<Record<string, string | null>>;
   listFileUnits(req: ListFileUnitsReq): Promise<ListFileUnitsDto>;
 
   getDiskTreeChildren(
@@ -76,6 +80,7 @@ export interface WinAtlasTransport {
   ): Promise<CleanupExecutionReport>;
 
   revealPath(path: string): Promise<void>;
+  openInTerminal(path: string): Promise<void>;
   launchApp(exePath: string): Promise<void>;
   openCatalogFolder(): Promise<void>;
 

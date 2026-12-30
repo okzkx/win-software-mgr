@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import type { WinAtlasTransport } from '../transport/types';
-import type { ListFileUnitsDto, SelectedTarget } from '../types';
+import type {
+  FileUnitListItemDto,
+  ListFileUnitsDto,
+  SelectedTarget,
+} from '../types';
 import { formatBytes, formatCount } from '../utils/format';
 
 interface FilesViewProps {
@@ -9,6 +13,8 @@ interface FilesViewProps {
   initialQuery?: string;
   selectedTarget: SelectedTarget | null;
   onSelectTarget: (target: SelectedTarget) => void;
+  onContextMenuUnit?: (e: React.MouseEvent, unit: FileUnitListItemDto) => void;
+  onContextMenuPath?: (e: React.MouseEvent, title: string, fullPath: string, allowCleanup?: boolean) => void;
 }
 
 const OWNERSHIP_FILTERS: Array<{
@@ -38,6 +44,8 @@ export const FilesView: React.FC<FilesViewProps> = ({
   initialQuery = '',
   selectedTarget,
   onSelectTarget,
+  onContextMenuUnit,
+  onContextMenuPath,
 }) => {
   const [ownershipFilter, setOwnershipFilter] = useState<
     'all' | 'attributed' | 'non_app' | 'git_repos' | 'cleanup_candidates'
@@ -171,6 +179,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                         nodeId: hit.nodeId,
                       })
                     }
+                    onContextMenu={(e) => onContextMenuPath?.(e, hit.name, hit.fullPath, true)}
                   >
                     <div className="wa-row-main">
                       <div className="wa-row-top">
@@ -213,6 +222,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                 type="button"
                 className={`wa-row-card ${selectedUnitId === unit.id ? 'is-selected' : ''}`}
                 onClick={() => onSelectTarget({ kind: 'file_unit', unitId: unit.id })}
+                onContextMenu={(e) => onContextMenuUnit?.(e, unit)}
               >
                 <div className="wa-row-main">
                   <div className="wa-row-top">

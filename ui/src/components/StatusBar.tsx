@@ -14,8 +14,8 @@ interface StatusBarProps {
 
 const THEME_LABELS: Record<ThemeId, string> = {
   light: '暖纸浅色',
-  warm_beige: '羊皮纸',
-  dark: '深色',
+  dark: '深色模式',
+  clean_white: '浅白模式',
 };
 
 const HOST_LABELS: Record<HostKind, string> = {

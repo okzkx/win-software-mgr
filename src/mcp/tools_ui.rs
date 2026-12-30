@@ -11,7 +11,8 @@ use crate::mcp::protocol::APP_RESOURCE_URI;
 use crate::model::{FunctionCategory, NonAppCategory, ScanScopeConfig};
 use crate::prefs::AppPreferences;
 use crate::service::{
-    DiskTreeChildrenReq, DiskTreeSearchReq, ListAppsReq, ListFileUnitsReq, WinAtlasService,
+    DiskTreeChildrenReq, DiskTreeSearchReq, ListAppFoldersReq, ListAppsReq, ListFileUnitsReq,
+    WinAtlasService,
 };
 
 const APP_ONLY_TOOL_SPECS: &[(&str, &str)] = &[
@@ -20,6 +21,8 @@ const APP_ONLY_TOOL_SPECS: &[(&str, &str)] = &[
     ("wa_ui_start_scan", "启动后台非阻塞全盘扫描并立即返回状态"),
     ("wa_ui_get_overview", "读取总览仪表盘与专项空间体检汇总"),
     ("wa_ui_list_apps", "按功能/来源/搜索词分页查询已识别应用"),
+    ("wa_ui_list_app_folders", "按真实文件夹路径聚合查询应用与孤立残留目录（零用途注释）"),
+    ("wa_ui_get_app_icons", "按需批量提取并缓存应用真实图标（Base64 PNG/SVG）"),
     ("wa_ui_list_file_units", "按归属/非应用分类/关键词分页查询文件单元并支持跨卷单文件深搜"),
     ("wa_ui_disk_tree_children", "按需获取全盘归属目录树指定节点的排序子节点"),
     ("wa_ui_disk_tree_search", "在指定盘符目录树中检索文件或目录"),
@@ -44,6 +47,7 @@ const APP_ONLY_TOOL_SPECS: &[(&str, &str)] = &[
     ("wa_ui_preview_cleanup", "生成两阶段回收站安全清理预览计划（零改动）"),
     ("wa_ui_execute_cleanup", "凭一次性计划编号、摘要与显式确认执行移入回收站清理"),
     ("wa_ui_reveal_path", "在 Windows 资源管理器中打开目录或定位文件"),
+    ("wa_ui_open_in_terminal", "在目标目录打开系统终端（优先 Windows Terminal）"),
     ("wa_ui_launch_app", "启动用户点击的目标应用程序"),
     ("wa_ui_open_catalog_folder", "在资源管理器中打开本地 Git 清册目录"),
     ("wa_ui_get_preferences", "读取当前宿主隔离的界面偏好设置"),
@@ -157,6 +161,14 @@ fn dispatch_ui_inner(svc: &WinAtlasService, name: &str, args: &Value) -> Result<
         "wa_ui_list_apps" => {
             let req: ListAppsReq = parse_opt_arg(args, "req")?;
             to_val(svc.list_apps(&req))
+        }
+        "wa_ui_list_app_folders" => {
+            let req: ListAppFoldersReq = parse_opt_arg(args, "req")?;
+            to_val(svc.list_app_folders(&req))
+        }
+        "wa_ui_get_app_icons" => {
+            let app_ids: Vec<String> = parse_field(args, "appIds")?;
+            to_val(svc.get_app_icons(&app_ids))
         }
         "wa_ui_list_file_units" => {
             let req: ListFileUnitsReq = parse_opt_arg(args, "req")?;
@@ -309,6 +321,11 @@ fn dispatch_ui_inner(svc: &WinAtlasService, name: &str, args: &Value) -> Result<
         "wa_ui_reveal_path" => {
             let path = req_str(args, "path")?;
             svc.reveal_path(&path).map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        }
+        "wa_ui_open_in_terminal" => {
+            let path = req_str(args, "path")?;
+            svc.open_in_terminal(&path).map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "wa_ui_launch_app" => {

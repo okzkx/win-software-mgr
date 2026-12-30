@@ -2,6 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AttributionBar } from './components/AttributionBar';
 import { CleanupConfirmModal } from './components/CleanupConfirmModal';
 import { CommandPalette } from './components/CommandPalette';
+import {
+  ContextMenuProvider,
+  copyTextSafely,
+  useContextMenuController,
+  type ContextMenuEntry,
+} from './components/ContextMenu';
 import { InspectorPanel } from './components/InspectorPanel';
 import { SettingsPanel, type SettingsTabId } from './components/SettingsPanel';
 import { ShortcutsModal } from './components/ShortcutsModal';
@@ -10,23 +16,30 @@ import { StatusBar } from './components/StatusBar';
 import { TopBar } from './components/TopBar';
 import type { HostBridge } from './host/types';
 import type { WinAtlasTransport } from './transport/types';
-import type {
-  ActiveViewId,
-  AppPreferences,
-  BootstrapDto,
-  CleanupExecutionReport,
-  CleanupPlan,
-  FunctionCategory,
-  GitCatalogStateDto,
-  NonAppCategory,
-  OverviewDto,
-  ScanScopeConfig,
-  ScanStatusDto,
-  SelectedTarget,
-  ThemeId,
+import {
+  normalizeThemeId,
+  type ActiveViewId,
+  type AppFolderGroupDto,
+  type AppListItemDto,
+  type AppPreferences,
+  type BootstrapDto,
+  type CleanupExecutionReport,
+  type CleanupPlan,
+  type DiskTreeNodeDto,
+  type FileUnitListItemDto,
+  type FolderBucketDto,
+  type FunctionCategory,
+  type GitCatalogStateDto,
+  type NonAppCategory,
+  type OverviewDto,
+  type ScanScopeConfig,
+  type ScanStatusDto,
+  type SelectedTarget,
+  type ThemeId,
 } from './types';
 import { clampZoom } from './utils/format';
-import { AppsView } from './views/AppsView';
+import { usePresence } from './utils/presence';
+import { AppsView, type AppsGroupMode } from './views/AppsView';
 import { DiskTreeView, type TreeLocateRequest } from './views/DiskTreeView';
 import { FilesView } from './views/FilesView';
 import { GitScopeView } from './views/GitScopeView';
@@ -84,6 +97,8 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
   const [catalogState, setCatalogState] = useState<GitCatalogStateDto | null>(null);
 
   const [activeView, setActiveView] = useState<ActiveViewId>(initialViewOverride ?? 'overview');
+  const [appsGroupMode, setAppsGroupMode] = useState<AppsGroupMode>('folder');
+  const [selectedFolderKey, setSelectedFolderKey] = useState<string | null>(null);
   const [selectedFunction, setSelectedFunction] = useState<FunctionCategory | null>(null);
   const [selectedNonApp, setSelectedNonApp] = useState<NonAppCategory | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<SelectedTarget | null>(null);
@@ -98,6 +113,11 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
     () => typeof window !== 'undefined' && window.innerWidth <= 860,
   );
   const [narrowDrawer, setNarrowDrawer] = useState<'none' | 'sidebar' | 'inspector'>('none');
+  const [isThemeSwitching, setIsThemeSwitching] = useState(false);
+  const [isResizing, setIsResizing] = useState(false);
+  const prevThemeRef = useRef<ThemeId>(activeTheme);
+  const themeSwitchTimerRef = useRef<number | null>(null);
+  const drawerBackdrop = usePresence(isNarrowPane && narrowDrawer !== 'none', 190);
 
   const [cleanupPlan, setCleanupPlan] = useState<CleanupPlan | null>(null);
   const [cleanupExecuting, setCleanupExecuting] = useState(false);
@@ -147,7 +167,25 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
   useEffect(() => {
     document.documentElement.dataset.theme = activeTheme;
     document.documentElement.style.colorScheme = activeTheme === 'dark' ? 'dark' : 'light';
+    if (prevThemeRef.current !== activeTheme) {
+      prevThemeRef.current = activeTheme;
+      setIsThemeSwitching(true);
+      if (themeSwitchTimerRef.current !== null) {
+        window.clearTimeout(themeSwitchTimerRef.current);
+      }
+      themeSwitchTimerRef.current = window.setTimeout(() => {
+        setIsThemeSwitching(false);
+      }, 220);
+    }
   }, [activeTheme]);
+
+  useEffect(() => {
+    return () => {
+      if (themeSwitchTimerRef.current !== null) {
+        window.clearTimeout(themeSwitchTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const hostMode = hostBridge.getHostThemeMode();
@@ -247,13 +285,17 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
         ]);
         if (disposed) return;
 
+        const normalizedPrefs: AppPreferences = {
+          ...bootDto.preferences,
+          theme: normalizeThemeId(bootDto.preferences.theme),
+        };
         setBoot(bootDto);
-        setPrefs(bootDto.preferences);
+        setPrefs(normalizedPrefs);
         setPrefsLoaded(true);
 
         // MCP 宿主优先使用宿主下发的 theme，绝不被私有默认/历史偏好覆盖
         if (hostBridge.hostKind !== 'mcp' || hostBridge.getHostThemeMode() === null) {
-          setActiveTheme(bootDto.preferences.theme);
+          setActiveTheme(normalizedPrefs.theme);
         }
 
         setScanStatus(bootDto.scanStatus);
@@ -488,6 +530,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
 
   // 左右栏拖拽缩放
   const startDragWidth = (side: 'left' | 'right', startX: number) => {
+    setIsResizing(true);
     const initW = side === 'left' ? prefsRef.current.sidebarWidth : prefsRef.current.inspectorWidth;
     const onMove = (ev: MouseEvent) => {
       const dx = ev.clientX - startX;
@@ -500,6 +543,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
       }
     };
     const onUp = () => {
+      setIsResizing(false);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       void transport.savePreferences(prefsRef.current).catch(() => {});
@@ -508,11 +552,395 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
     window.addEventListener('mouseup', onUp);
   };
 
+  const handleRevealPath = useCallback(
+    (path: string) => {
+      void transport.revealPath(path).catch((e) => setNotice(String(e)));
+    },
+    [transport],
+  );
+
+  const handleOpenInTerminal = useCallback(
+    (path: string) => {
+      void transport.openInTerminal(path).catch((e) => setNotice(String(e)));
+    },
+    [transport],
+  );
+
+  const handleCopyText = useCallback((text: string, label = '路径') => {
+    void copyTextSafely(text).then((ok) => {
+      setNotice(ok ? `已复制${label}：${text}` : '复制失败，请手动选中复制');
+    });
+  }, []);
+
+  const handleAddCustomDirAndScan = useCallback(
+    async (p: string) => {
+      try {
+        const nextCat = await transport.addCustomDirectory(p);
+        setCatalogState(nextCat);
+        setNotice(`已添加自定义文件夹：${p}，正在扫描更新...`);
+        await handleStartScan();
+      } catch (e) {
+        setNotice(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [transport, handleStartScan],
+  );
+
+  const handleRemoveCustomDirAndScan = useCallback(
+    async (p: string) => {
+      try {
+        const nextCat = await transport.removeCustomDirectory(p);
+        setCatalogState(nextCat);
+        setNotice(`已移除自定义文件夹：${p}`);
+        await handleStartScan();
+      } catch (e) {
+        setNotice(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [transport, handleStartScan],
+  );
+
+  const buildFallbackContextEntries = useCallback(
+    (selectedText: string): ContextMenuEntry[] => {
+      const entries: ContextMenuEntry[] = [];
+      if (selectedText) {
+        entries.push({
+          kind: 'item',
+          id: 'copy-selection',
+          label: '复制选中内容',
+          hint: 'Ctrl+C',
+          onSelect: () => handleCopyText(selectedText, '选中文本'),
+        });
+        entries.push({ kind: 'separator' });
+      }
+      entries.push(
+        {
+          kind: 'item',
+          id: 'nav-back',
+          label: '后退',
+          hint: 'Alt+←',
+          disabled: historyIdx <= 0,
+          onSelect: goBack,
+        },
+        {
+          kind: 'item',
+          id: 'nav-forward',
+          label: '前进',
+          hint: 'Alt+→',
+          disabled: historyIdx >= history.length - 1,
+          onSelect: goForward,
+        },
+        { kind: 'separator' },
+        {
+          kind: 'item',
+          id: 'act-rescan',
+          label: scanStatus.isScanning ? '正在扫描中…' : '重新扫描',
+          hint: 'Ctrl+R',
+          disabled: scanStatus.isScanning,
+          onSelect: () => void handleStartScan(),
+        },
+        {
+          kind: 'item',
+          id: 'act-palette',
+          label: '打开全局检索',
+          hint: 'Ctrl+K',
+          onSelect: () => setPaletteOpen(true),
+        },
+        {
+          kind: 'item',
+          id: 'act-settings',
+          label: '打开设置中心',
+          hint: hostBridge.shortcutProfile === 'desktop_full' ? 'Ctrl+,' : undefined,
+          onSelect: () => setSettingsOpen(true),
+        },
+      );
+      return entries;
+    },
+    [
+      goBack,
+      goForward,
+      handleCopyText,
+      handleStartScan,
+      history.length,
+      historyIdx,
+      hostBridge.shortcutProfile,
+      scanStatus.isScanning,
+    ],
+  );
+
+  const ctxMenu = useContextMenuController(buildFallbackContextEntries);
+
+  const openFolderContextMenu = useCallback(
+    (
+      e: React.MouseEvent,
+      folder: Pick<
+        AppFolderGroupDto | FolderBucketDto,
+        'folderKey' | 'folderPath' | 'groupKind' | 'isCustomDirectory' | 'appCount' | 'residueCount'
+      >,
+    ) => {
+      const isRealDir = folder.groupKind !== 'registry_only';
+      const summaryParts: string[] = [];
+      if (folder.appCount > 0) summaryParts.push(`${folder.appCount} 应用`);
+      if (folder.residueCount > 0) summaryParts.push(`${folder.residueCount} 残留`);
+      const entries: ContextMenuEntry[] = [
+        {
+          kind: 'header',
+          title: folder.folderPath,
+          subtitle: summaryParts.join(' · ') || '文件夹分组',
+        },
+        {
+          kind: 'item',
+          id: 'folder-reveal',
+          label: '在资源管理器中打开',
+          disabled: !isRealDir,
+          onSelect: () => handleRevealPath(folder.folderPath),
+        },
+        {
+          kind: 'item',
+          id: 'folder-terminal',
+          label: '在终端中打开',
+          disabled: !isRealDir,
+          onSelect: () => handleOpenInTerminal(folder.folderPath),
+        },
+        {
+          kind: 'item',
+          id: 'folder-copy',
+          label: '复制文件夹路径',
+          disabled: !isRealDir,
+          onSelect: () => handleCopyText(folder.folderPath, '文件夹路径'),
+        },
+        { kind: 'separator' },
+        {
+          kind: 'item',
+          id: 'folder-focus',
+          label: '聚焦查看此文件夹',
+          onSelect: () => {
+            setAppsGroupMode('folder');
+            setSelectedFunction(null);
+            setSelectedFolderKey(folder.folderKey);
+            navigateView('apps');
+          },
+        },
+        {
+          kind: 'item',
+          id: 'folder-locate',
+          label: '在全盘目录树中定位',
+          disabled: !isRealDir,
+          onSelect: () => void handleLocatePath(folder.folderPath),
+        },
+      ];
+      if (folder.isCustomDirectory) {
+        entries.push(
+          { kind: 'separator' },
+          {
+            kind: 'item',
+            id: 'folder-remove-custom',
+            label: '从自定义目录移除（不删磁盘文件）',
+            danger: true,
+            onSelect: () => void handleRemoveCustomDirAndScan(folder.folderPath),
+          },
+        );
+      }
+      ctxMenu.openContextMenu(e, entries);
+    },
+    [
+      ctxMenu,
+      handleCopyText,
+      handleLocatePath,
+      handleOpenInTerminal,
+      handleRemoveCustomDirAndScan,
+      handleRevealPath,
+      navigateView,
+    ],
+  );
+
+  const openAppContextMenu = useCallback(
+    (e: React.MouseEvent, app: AppListItemDto) => {
+      const openPath = app.installLocation || app.executablePath;
+      const entries: ContextMenuEntry[] = [
+        {
+          kind: 'header',
+          title: app.name,
+          subtitle: openPath || '仅注册表记录',
+        },
+        {
+          kind: 'item',
+          id: 'app-reveal',
+          label: '打开安装目录',
+          disabled: !openPath,
+          onSelect: () => openPath && handleRevealPath(openPath),
+        },
+        {
+          kind: 'item',
+          id: 'app-terminal',
+          label: '在终端中打开',
+          disabled: !openPath,
+          onSelect: () => openPath && handleOpenInTerminal(openPath),
+        },
+        {
+          kind: 'item',
+          id: 'app-locate',
+          label: '在目录树中定位',
+          disabled: !openPath,
+          onSelect: () => openPath && void handleLocatePath(openPath),
+        },
+        ...(app.executablePath
+          ? [
+              {
+                kind: 'item' as const,
+                id: 'app-launch',
+                label: '启动程序',
+                onSelect: () =>
+                  void transport.launchApp(app.executablePath!).catch((err) => setNotice(String(err))),
+              },
+            ]
+          : []),
+        { kind: 'separator' },
+        {
+          kind: 'item',
+          id: 'app-copy-path',
+          label: '复制路径',
+          disabled: !openPath,
+          onSelect: () => openPath && handleCopyText(openPath, '应用路径'),
+        },
+        {
+          kind: 'item',
+          id: 'app-inspect',
+          label: '在右侧检视器查看详情',
+          onSelect: () => handleSelectTargetAndReveal({ kind: 'app', appId: app.id }),
+        },
+      ];
+      ctxMenu.openContextMenu(e, entries);
+    },
+    [
+      ctxMenu,
+      handleCopyText,
+      handleLocatePath,
+      handleOpenInTerminal,
+      handleRevealPath,
+      handleSelectTargetAndReveal,
+      transport,
+    ],
+  );
+
+  const openUnitContextMenu = useCallback(
+    (e: React.MouseEvent, unit: FileUnitListItemDto) => {
+      const entries: ContextMenuEntry[] = [
+        {
+          kind: 'header',
+          title: unit.name,
+          subtitle: unit.path,
+        },
+        {
+          kind: 'item',
+          id: 'unit-reveal',
+          label: '在资源管理器中定位',
+          onSelect: () => handleRevealPath(unit.path),
+        },
+        {
+          kind: 'item',
+          id: 'unit-terminal',
+          label: '在所在目录打开终端',
+          onSelect: () => handleOpenInTerminal(unit.path),
+        },
+        {
+          kind: 'item',
+          id: 'unit-locate',
+          label: '在目录树中定位',
+          onSelect: () => void handleLocatePath(unit.path),
+        },
+        {
+          kind: 'item',
+          id: 'unit-copy',
+          label: '复制完整路径',
+          onSelect: () => handleCopyText(unit.path, '路径'),
+        },
+        { kind: 'separator' },
+        {
+          kind: 'item',
+          id: 'unit-cleanup',
+          label: '安全清理预览（移入回收站）',
+          danger: true,
+          onSelect: () => void handlePreviewCleanup([unit.path]),
+        },
+      ];
+      ctxMenu.openContextMenu(e, entries);
+    },
+    [
+      ctxMenu,
+      handleCopyText,
+      handleLocatePath,
+      handleOpenInTerminal,
+      handlePreviewCleanup,
+      handleRevealPath,
+    ],
+  );
+
+  const openPathContextMenu = useCallback(
+    (e: React.MouseEvent, title: string, fullPath: string, allowCleanup = true) => {
+      const entries: ContextMenuEntry[] = [
+        {
+          kind: 'header',
+          title,
+          subtitle: fullPath,
+        },
+        {
+          kind: 'item',
+          id: 'path-reveal',
+          label: '在资源管理器中定位',
+          onSelect: () => handleRevealPath(fullPath),
+        },
+        {
+          kind: 'item',
+          id: 'path-terminal',
+          label: '在所在目录打开终端',
+          onSelect: () => handleOpenInTerminal(fullPath),
+        },
+        {
+          kind: 'item',
+          id: 'path-copy',
+          label: '复制完整路径',
+          onSelect: () => handleCopyText(fullPath, '路径'),
+        },
+      ];
+      if (allowCleanup) {
+        entries.push(
+          { kind: 'separator' },
+          {
+            kind: 'item',
+            id: 'path-cleanup',
+            label: '安全清理预览（移入回收站）',
+            danger: true,
+            onSelect: () => void handlePreviewCleanup([fullPath]),
+          },
+        );
+      }
+      ctxMenu.openContextMenu(e, entries);
+    },
+    [ctxMenu, handleCopyText, handleOpenInTerminal, handlePreviewCleanup, handleRevealPath],
+  );
+
+  const openTreeNodeContextMenu = useCallback(
+    (e: React.MouseEvent, node: DiskTreeNodeDto) => {
+      openPathContextMenu(
+        e,
+        node.name,
+        node.fullPath,
+        !node.isAccessDenied && !node.isRecycleBin,
+      );
+    },
+    [openPathContextMenu],
+  );
+
   const revision = overview?.revision ?? scanStatus.revision;
 
   return (
-    <div className="wa-root" data-theme={activeTheme}>
-      <TopBar
+    <div
+      className={`wa-root ${isThemeSwitching ? 'is-theme-switching' : ''} ${isResizing ? 'is-resizing' : ''}`}
+      data-theme={activeTheme}
+    >
+      <ContextMenuProvider controller={ctxMenu}>
+        <TopBar
         activeView={activeView}
         sidebarCollapsed={!effectiveSidebarOpen}
         inspectorVisible={effectiveInspectorOpen}
@@ -542,6 +970,8 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
         overview={overview}
         scanStatus={scanStatus}
         onJumpFunction={(cat) => {
+          setAppsGroupMode('function');
+          setSelectedFolderKey(null);
           setSelectedFunction(cat);
           navigateView('apps');
         }}
@@ -553,9 +983,10 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
       />
 
       <div className="wa-body">
-        {isNarrowPane && narrowDrawer !== 'none' && (
+        {drawerBackdrop.mounted && (
           <div
             className="wa-drawer-backdrop"
+            data-state={drawerBackdrop.dataState}
             onClick={() => setNarrowDrawer('none')}
             aria-hidden="true"
           />
@@ -566,6 +997,8 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
             <Sidebar
               width={prefs.sidebarWidth}
               activeView={activeView}
+              appsGroupMode={appsGroupMode}
+              selectedFolderKey={selectedFolderKey}
               selectedFunction={selectedFunction}
               selectedNonApp={selectedNonApp}
               overview={overview}
@@ -574,7 +1007,16 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
                 navigateView(v);
                 if (isNarrowPane) setNarrowDrawer('none');
               }}
+              onJumpFolder={(folderKey) => {
+                setAppsGroupMode('folder');
+                setSelectedFunction(null);
+                setSelectedFolderKey(folderKey);
+                navigateView('apps');
+                if (isNarrowPane) setNarrowDrawer('none');
+              }}
               onJumpFunction={(cat) => {
+                setAppsGroupMode('function');
+                setSelectedFolderKey(null);
                 setSelectedFunction(cat);
                 navigateView('apps');
                 if (isNarrowPane) setNarrowDrawer('none');
@@ -584,6 +1026,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
                 navigateView('non_app');
                 if (isNarrowPane) setNarrowDrawer('none');
               }}
+              onContextMenuFolderBucket={openFolderContextMenu}
             />
             {!isNarrowPane && (
               <div
@@ -596,12 +1039,23 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
         )}
 
         <main className="wa-main">
+          <div key={activeView} className="wa-view-stage">
           {activeView === 'overview' && (
             <OverviewView
+              transport={transport}
+              revision={revision}
               overview={overview}
               isScanning={scanStatus.isScanning}
               onStartScan={() => void handleStartScan()}
+              onJumpFolder={(folderKey) => {
+                setAppsGroupMode('folder');
+                setSelectedFunction(null);
+                setSelectedFolderKey(folderKey);
+                navigateView('apps');
+              }}
               onJumpFunction={(cat) => {
+                setAppsGroupMode('function');
+                setSelectedFolderKey(null);
                 setSelectedFunction(cat);
                 navigateView('apps');
               }}
@@ -611,6 +1065,9 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
               }}
               onSelectTarget={handleSelectTargetAndReveal}
               onLocatePath={(p) => void handleLocatePath(p)}
+              onContextMenuFolderBucket={openFolderContextMenu}
+              onContextMenuApp={openAppContextMenu}
+              onContextMenuUnit={openUnitContextMenu}
             />
           )}
 
@@ -618,11 +1075,31 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
             <AppsView
               transport={transport}
               revision={revision}
+              groupMode={appsGroupMode}
+              selectedFolderKey={selectedFolderKey}
               selectedFunction={selectedFunction}
               functionCategories={boot?.functionCategories ?? []}
               selectedTarget={selectedTarget}
+              canPickDirectory={hostBridge.canPickDirectory}
+              onChangeGroupMode={(mode) => {
+                setAppsGroupMode(mode);
+                if (mode === 'folder') {
+                  setSelectedFunction(null);
+                } else {
+                  setSelectedFolderKey(null);
+                }
+              }}
               onSelectTarget={handleSelectTargetAndReveal}
+              onClearFolder={() => setSelectedFolderKey(null)}
               onClearFunction={() => setSelectedFunction(null)}
+              onRevealPath={handleRevealPath}
+              onPreviewCleanup={handlePreviewCleanup}
+              onAddCustomDir={handleAddCustomDirAndScan}
+              onRemoveCustomDir={handleRemoveCustomDirAndScan}
+              onPickDirectory={() => hostBridge.pickDirectory('选择要按文件夹归类扫描的应用目录')}
+              onContextMenuApp={openAppContextMenu}
+              onContextMenuFolder={openFolderContextMenu}
+              onContextMenuResidue={openUnitContextMenu}
             />
           )}
 
@@ -636,6 +1113,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
               selectedTarget={selectedTarget}
               onSelectCategory={setSelectedNonApp}
               onSelectTarget={handleSelectTargetAndReveal}
+              onContextMenuUnit={openUnitContextMenu}
             />
           )}
 
@@ -646,6 +1124,8 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
               initialQuery={filesSearchSeed}
               selectedTarget={selectedTarget}
               onSelectTarget={handleSelectTargetAndReveal}
+              onContextMenuUnit={openUnitContextMenu}
+              onContextMenuPath={openPathContextMenu}
             />
           )}
 
@@ -668,6 +1148,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
                 setCatalogState(nextCat);
                 await handleStartScan();
               }}
+              onContextMenuTreeNode={openTreeNodeContextMenu}
             />
           )}
 
@@ -714,6 +1195,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
               onStartScan={() => void handleStartScan()}
             />
           )}
+          </div>
         </main>
 
         {effectiveInspectorOpen && (
@@ -734,9 +1216,8 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
               nonAppCategories={boot?.nonAppCategories ?? []}
               onSelectTarget={(t) => setSelectedTarget(t)}
               onLocatePath={(p) => void handleLocatePath(p)}
-              onRevealPath={(p) =>
-                void transport.revealPath(p).catch((e) => setNotice(String(e)))
-              }
+              onRevealPath={handleRevealPath}
+              onOpenInTerminal={handleOpenInTerminal}
               onLaunchApp={(exe) =>
                 void transport.launchApp(exe).catch((e) => setNotice(String(e)))
               }
@@ -762,6 +1243,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
                 applyMutationRefresh(await transport.toggleContainerDirectory(p));
               }}
               onPreviewCleanup={handlePreviewCleanup}
+              onNotify={setNotice}
             />
           </>
         )}
@@ -807,6 +1289,8 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
 
       <CommandPalette
         open={paletteOpen}
+        transport={transport}
+        revision={revision}
         overview={overview}
         onClose={() => setPaletteOpen(false)}
         onSelectView={(v) => navigateView(v)}
@@ -841,6 +1325,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
         }}
         onConfirmExecute={(note) => void handleConfirmCleanup(note)}
       />
+      </ContextMenuProvider>
     </div>
   );
 };

@@ -11,8 +11,9 @@ use win_software_mgr::prefs::{ActiveViewId, AppPreferences};
 use win_software_mgr::service::{
     AppInspectorDto, BootstrapDto, CommitResultDto, DiskTreeChildrenDto, DiskTreeChildrenReq,
     DiskTreeSearchDto, DiskTreeSearchReq, ExportReportDto, FileUnitInspectorDto,
-    GitCatalogStateDto, ListAppsDto, ListAppsReq, ListFileUnitsDto, ListFileUnitsReq,
-    LocatePathDto, MutationRefreshDto, OverviewDto, ScanStatusDto, TreeNodeInspectorDto,
+    GitCatalogStateDto, ListAppFoldersDto, ListAppFoldersReq, ListAppsDto, ListAppsReq,
+    ListFileUnitsDto, ListFileUnitsReq, LocatePathDto, MutationRefreshDto, OverviewDto,
+    ScanStatusDto, TreeNodeInspectorDto,
 };
 
 use crate::AppState;
@@ -73,6 +74,28 @@ pub async fn wa_list_apps(
     tauri::async_runtime::spawn_blocking(move || svc.list_apps(&req))
         .await
         .map_err(|e| format!("查询应用列表失败：{e}"))
+}
+
+#[tauri::command]
+pub async fn wa_list_app_folders(
+    state: State<'_, AppState>,
+    req: ListAppFoldersReq,
+) -> Result<ListAppFoldersDto, String> {
+    let svc = state.service.clone();
+    tauri::async_runtime::spawn_blocking(move || svc.list_app_folders(&req))
+        .await
+        .map_err(|e| format!("按文件夹查询应用与残留失败：{e}"))
+}
+
+#[tauri::command]
+pub async fn wa_get_app_icons(
+    state: State<'_, AppState>,
+    app_ids: Vec<String>,
+) -> Result<HashMap<String, Option<String>>, String> {
+    let svc = state.service.clone();
+    tauri::async_runtime::spawn_blocking(move || svc.get_app_icons(&app_ids))
+        .await
+        .map_err(|e| format!("批量提取应用图标失败：{e}"))
 }
 
 #[tauri::command]
@@ -364,6 +387,15 @@ pub async fn wa_reveal_path(state: State<'_, AppState>, path: String) -> Result<
     tauri::async_runtime::spawn_blocking(move || svc.reveal_path(&path))
         .await
         .map_err(|e| format!("定位文件失败：{e}"))?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn wa_open_in_terminal(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let svc = state.service.clone();
+    tauri::async_runtime::spawn_blocking(move || svc.open_in_terminal(&path))
+        .await
+        .map_err(|e| format!("打开终端失败：{e}"))?
         .map_err(|e| e.to_string())
 }
 

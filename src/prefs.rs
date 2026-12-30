@@ -1,7 +1,7 @@
 //! 私有桌面与工作台偏好存储（严禁写入用户业务目录或 Git 清册目录）：
-//! - 默认暖纸浮卡浅色主题（`light`），兼容深色（`dark`）与羊皮纸（`warm_beige`）；
+//! - 默认暖纸浮卡浅色主题（`light`），配套深色（`dark`）与清爽浅白（`clean_white`，无损兼容旧 `warm_beige`）；
 //! - 支持 80%–150% 原生 WebView 缩放钳位与多屏安全窗口边界校验；
-//! - 所有持久化统一原子写入，读写函数接受任意 `data_dir: &Path` 便于桌面端与 MCP 插件端彻底隔离。
+//! - 所有持久化统一原子写入，读写函数接受任意 `data_dir: &Path` 便于桌面端与 MCP 插件端按需共享或隔离。
 
 use std::fs;
 use std::io::Write;
@@ -20,14 +20,15 @@ pub const MIN_WINDOW_HEIGHT: f32 = 580.0;
 
 static PREFS_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// 工作台视觉主题（默认 `Light` 暖纸浮卡浅色主题）
+/// 工作台视觉主题（默认 `Light` 暖纸浅色，配套 `Dark` 深色与 `CleanWhite` 浅白模式）
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeId {
     #[default]
     Light,
     Dark,
-    WarmBeige,
+    #[serde(alias = "warm_beige")]
+    CleanWhite,
 }
 
 impl ThemeId {
@@ -35,7 +36,7 @@ impl ThemeId {
         match self {
             Self::Light => "light",
             Self::Dark => "dark",
-            Self::WarmBeige => "warm_beige",
+            Self::CleanWhite => "clean_white",
         }
     }
 }
@@ -333,10 +334,21 @@ mod tests {
         assert_eq!(loaded.sidebar_width, 280.0);
         assert!(!loaded.inspector_visible);
 
-        // 兼容仅有部分字段的旧版 JSON
+        // 兼容仅有部分字段的旧版 JSON（旧 warm_beige 自动无损升迁为 clean_white）
         fs::write(data_dir.join("preferences.json"), r#"{"theme":"warm_beige"}"#).unwrap();
         let legacy = load_preferences(&data_dir);
-        assert_eq!(legacy.theme, ThemeId::WarmBeige);
+        assert_eq!(legacy.theme, ThemeId::CleanWhite);
         assert_eq!(legacy.ui_zoom, 1.0);
+
+        let clean_saved = save_preferences(
+            &data_dir,
+            &AppPreferences {
+                theme: ThemeId::CleanWhite,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(clean_saved.theme.as_str(), "clean_white");
+        assert_eq!(load_preferences(&data_dir).theme, ThemeId::CleanWhite);
     }
 }
