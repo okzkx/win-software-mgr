@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { HostBridge } from '../host/types';
 import type {
   ActiveViewId,
@@ -8,6 +8,8 @@ import type {
   ThemeId,
 } from '../types';
 import { clampZoom } from '../utils/format';
+import { usePresence } from '../utils/presence';
+import { copyTextSafely } from './ContextMenu';
 import { IconClose } from './Icons';
 
 export type SettingsTabId = 'appearance' | 'layout' | 'scan' | 'host';
@@ -83,25 +85,46 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const { mounted, dataState } = usePresence(open, 160);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (open && initialTab) {
       setActiveTab(initialTab);
     }
   }, [open, initialTab]);
 
-  if (!open) return null;
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  if (!mounted) return null;
 
   const zoomPct = Math.round(preferences.uiZoom * 100);
   const scope = catalogState?.scopeConfig;
 
   const handleCopySnippet = async () => {
-    try {
-      await navigator.clipboard.writeText(mcpConfigSnippet);
+    const ok = await copyTextSafely(mcpConfigSnippet);
+    if (ok) {
       setCopied(true);
       onNotify('已复制 MCP 接入配置片段到剪贴板');
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1400);
+    } else {
       onNotify('复制失败，请手动选中下方代码块复制');
     }
   };
@@ -112,11 +135,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="设置中心"
+      aria-hidden={dataState === 'exit' || undefined}
+      data-state={dataState}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="wa-settings-modal">
+      <div className="wa-settings-modal" data-state={dataState}>
         <div className="wa-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontWeight: 700, fontSize: 14 }}>设置中心</span>
@@ -169,6 +194,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </nav>
 
           <div className="wa-settings-content">
+            <div key={activeTab} className="wa-settings-pane-enter">
             {activeTab === 'appearance' && (
               <>
                 <div className="wa-card">
@@ -494,8 +520,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 <div className="wa-card">
                   <div className="wa-card-header">
                     <span className="wa-card-title">AI 助手 MCP 接入配置片段（含 22 项磁盘治理工具）</span>
-                    <button type="button" className="wa-btn wa-btn-sm" onClick={handleCopySnippet}>
-                      {copied ? '已复制 ✓' : '复制 JSON'}
+                    <button
+                      type="button"
+                      className={`wa-btn wa-btn-sm ${copied ? 'wa-btn-ok-flash' : ''}`}
+                      style={{ minWidth: 84, justifyContent: 'center' }}
+                      onClick={() => void handleCopySnippet()}
+                    >
+                      {copied ? '✓ 已复制' : '复制 JSON'}
                     </button>
                   </div>
                   <pre className="wa-code-block" style={{ margin: 0, overflowX: 'auto' }}>
@@ -504,6 +535,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 </div>
               </>
             )}
+            </div>
           </div>
         </div>
       </div>

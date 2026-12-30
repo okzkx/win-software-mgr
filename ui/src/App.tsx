@@ -38,6 +38,7 @@ import {
   type ThemeId,
 } from './types';
 import { clampZoom } from './utils/format';
+import { usePresence } from './utils/presence';
 import { AppsView, type AppsGroupMode } from './views/AppsView';
 import { DiskTreeView, type TreeLocateRequest } from './views/DiskTreeView';
 import { FilesView } from './views/FilesView';
@@ -112,6 +113,11 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
     () => typeof window !== 'undefined' && window.innerWidth <= 860,
   );
   const [narrowDrawer, setNarrowDrawer] = useState<'none' | 'sidebar' | 'inspector'>('none');
+  const [isThemeSwitching, setIsThemeSwitching] = useState(false);
+  const [isResizing, setIsResizing] = useState(false);
+  const prevThemeRef = useRef<ThemeId>(activeTheme);
+  const themeSwitchTimerRef = useRef<number | null>(null);
+  const drawerBackdrop = usePresence(isNarrowPane && narrowDrawer !== 'none', 190);
 
   const [cleanupPlan, setCleanupPlan] = useState<CleanupPlan | null>(null);
   const [cleanupExecuting, setCleanupExecuting] = useState(false);
@@ -161,7 +167,25 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
   useEffect(() => {
     document.documentElement.dataset.theme = activeTheme;
     document.documentElement.style.colorScheme = activeTheme === 'dark' ? 'dark' : 'light';
+    if (prevThemeRef.current !== activeTheme) {
+      prevThemeRef.current = activeTheme;
+      setIsThemeSwitching(true);
+      if (themeSwitchTimerRef.current !== null) {
+        window.clearTimeout(themeSwitchTimerRef.current);
+      }
+      themeSwitchTimerRef.current = window.setTimeout(() => {
+        setIsThemeSwitching(false);
+      }, 220);
+    }
   }, [activeTheme]);
+
+  useEffect(() => {
+    return () => {
+      if (themeSwitchTimerRef.current !== null) {
+        window.clearTimeout(themeSwitchTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const hostMode = hostBridge.getHostThemeMode();
@@ -506,6 +530,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
 
   // 左右栏拖拽缩放
   const startDragWidth = (side: 'left' | 'right', startX: number) => {
+    setIsResizing(true);
     const initW = side === 'left' ? prefsRef.current.sidebarWidth : prefsRef.current.inspectorWidth;
     const onMove = (ev: MouseEvent) => {
       const dx = ev.clientX - startX;
@@ -518,6 +543,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
       }
     };
     const onUp = () => {
+      setIsResizing(false);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       void transport.savePreferences(prefsRef.current).catch(() => {});
@@ -909,7 +935,10 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
   const revision = overview?.revision ?? scanStatus.revision;
 
   return (
-    <div className="wa-root" data-theme={activeTheme}>
+    <div
+      className={`wa-root ${isThemeSwitching ? 'is-theme-switching' : ''} ${isResizing ? 'is-resizing' : ''}`}
+      data-theme={activeTheme}
+    >
       <ContextMenuProvider controller={ctxMenu}>
         <TopBar
         activeView={activeView}
@@ -954,9 +983,10 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
       />
 
       <div className="wa-body">
-        {isNarrowPane && narrowDrawer !== 'none' && (
+        {drawerBackdrop.mounted && (
           <div
             className="wa-drawer-backdrop"
+            data-state={drawerBackdrop.dataState}
             onClick={() => setNarrowDrawer('none')}
             aria-hidden="true"
           />
@@ -1009,6 +1039,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
         )}
 
         <main className="wa-main">
+          <div key={activeView} className="wa-view-stage">
           {activeView === 'overview' && (
             <OverviewView
               transport={transport}
@@ -1164,6 +1195,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
               onStartScan={() => void handleStartScan()}
             />
           )}
+          </div>
         </main>
 
         {effectiveInspectorOpen && (

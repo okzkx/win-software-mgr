@@ -142,6 +142,28 @@
   overflow-x: auto;
 }
 
+.wa-root .wa-tab-indicator {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: var(--bg-canvas);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.wa-root .wa-tab-indicator.is-animated {
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wa-root[data-theme='clean_white'] .wa-tab-indicator {
+  background: var(--bg-surface);
+}
+
 .wa-root .wa-topic-tab {
   position: relative;
   z-index: 1;
@@ -174,7 +196,12 @@
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
-.wa-root[data-theme='clean_white'] .wa-topic-tab.is-active {
+.wa-root .wa-topic-tabs.has-indicator .wa-topic-tab.is-active {
+  background: transparent;
+  box-shadow: none;
+}
+
+.wa-root[data-theme='clean_white'] .wa-topic-tabs:not(.has-indicator) .wa-topic-tab.is-active {
   background: var(--bg-surface);
 }
 
@@ -619,6 +646,52 @@
   flex-direction: column;
   overflow: hidden;
   background: var(--bg-canvas);
+}
+
+.wa-root .wa-view-stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: wa-panel-soft-enter 175ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wa-root .wa-settings-pane-enter {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  animation: wa-panel-soft-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes wa-panel-soft-enter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.wa-root .wa-card-just-succeeded {
+  animation: wa-success-outline-flash 680ms ease-out 1;
+}
+
+@keyframes wa-success-outline-flash {
+  0% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-ok) 54%, transparent);
+  }
+  100% {
+    box-shadow: var(--shadow-card);
+  }
+}
+
+/* 拖拽改宽期间临时禁用所有过渡，保证零延迟贴手 */
+.wa-root.is-resizing * {
+  transition: none !important;
 }
 
 /* 全部纵向 Flex 滚动容器强制子项 flex-shrink: 0，防止卡片被压扁裁切 */
@@ -1375,6 +1448,18 @@
   justify-content: center;
   z-index: 60;
   padding: 16px;
+  opacity: 0;
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wa-root .wa-modal-backdrop[data-state='open'] {
+  opacity: 1;
+}
+
+.wa-root .wa-modal-backdrop[data-state='exit'] {
+  opacity: 0;
+  pointer-events: none;
+  transition-duration: 150ms;
 }
 
 .wa-root .wa-settings-modal {
@@ -1387,6 +1472,24 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  opacity: 0;
+  transform: translateY(8px) scale(0.965);
+  transition:
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wa-root .wa-settings-modal[data-state='open'] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.wa-root .wa-settings-modal[data-state='exit'] {
+  opacity: 0;
+  transform: translateY(4px) scale(0.975);
+  transition:
+    opacity 150ms cubic-bezier(0.4, 0, 1, 1),
+    transform 150ms cubic-bezier(0.4, 0, 1, 1);
 }
 
 .wa-root .wa-modal-header {
@@ -1495,6 +1598,24 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  opacity: 0;
+  transform: translateY(8px) scale(0.965);
+  transition:
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wa-root .wa-dialog-card[data-state='open'] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.wa-root .wa-dialog-card[data-state='exit'] {
+  opacity: 0;
+  transform: translateY(4px) scale(0.975);
+  transition:
+    opacity 150ms cubic-bezier(0.4, 0, 1, 1),
+    transform 150ms cubic-bezier(0.4, 0, 1, 1);
 }
 
 .wa-root .wa-dialog-body {
@@ -1527,6 +1648,18 @@
   inset: 0;
   background: rgba(15, 18, 24, 0.36);
   z-index: 12;
+  opacity: 0;
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wa-root .wa-drawer-backdrop[data-state='open'] {
+  opacity: 1;
+}
+
+.wa-root .wa-drawer-backdrop[data-state='exit'] {
+  opacity: 0;
+  pointer-events: none;
+  transition-duration: 150ms;
 }
 
 /* ------------------------------------------------------------------
@@ -1763,5 +1896,17 @@
   }
   .wa-root .wa-list-scroll {
     padding: 8px 10px 14px;
+  }
+}
+
+/* 无障碍减动效降级（prefers-reduced-motion: reduce） */
+@media (prefers-reduced-motion: reduce) {
+  .wa-root *,
+  .wa-root *::before,
+  .wa-root *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

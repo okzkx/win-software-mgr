@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { ActiveViewId } from '../types';
 import {
   IconAppLogo,
@@ -74,6 +74,37 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCloseWindow,
 }) => {
   const dragOff = showWindowControls ? 'false' : undefined;
+  const railRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const hasMeasuredRef = useRef(false);
+  const [indicator, setIndicator] = useState<{ left: number; width: number; animated: boolean }>({
+    left: 0,
+    width: 0,
+    animated: false,
+  });
+
+  useLayoutEffect(() => {
+    const updateIndicator = (allowAnimate: boolean) => {
+      const btn = tabRefs.current[activeView];
+      if (!btn || btn.offsetWidth <= 0) {
+        return;
+      }
+      setIndicator({
+        left: btn.offsetLeft,
+        width: btn.offsetWidth,
+        animated: allowAnimate && hasMeasuredRef.current,
+      });
+      hasMeasuredRef.current = true;
+    };
+
+    updateIndicator(true);
+
+    const rail = railRef.current;
+    if (!rail || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => updateIndicator(false));
+    ro.observe(rail);
+    return () => ro.disconnect();
+  }, [activeView]);
 
   return (
     <header
@@ -124,10 +155,28 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       <nav className="wa-topbar-center" aria-label="主视图切换">
-        <div className="wa-topic-tabs" role="tablist" data-tauri-drag-region={dragOff}>
+        <div
+          ref={railRef}
+          className={`wa-topic-tabs ${indicator.width > 0 ? 'has-indicator' : ''}`}
+          role="tablist"
+          data-tauri-drag-region={dragOff}
+        >
+          {indicator.width > 0 && (
+            <span
+              className={`wa-tab-indicator ${indicator.animated ? 'is-animated' : ''}`}
+              aria-hidden="true"
+              style={{
+                transform: `translateX(${indicator.left}px)`,
+                width: indicator.width,
+              }}
+            />
+          )}
           {VIEW_TABS.map((tab) => (
             <button
               key={tab.id}
+              ref={(el) => {
+                tabRefs.current[tab.id] = el;
+              }}
               type="button"
               role="tab"
               aria-selected={activeView === tab.id}

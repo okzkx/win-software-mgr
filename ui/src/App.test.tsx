@@ -542,4 +542,116 @@ describe('WinAtlasWorkbench 双宿 UI 契约', () => {
       expect(screen.getByText('按功能分类应用')).toBeInTheDocument();
     });
   });
+
+  it('支持切换浅白模式（clean_white）并自动兼容升迁旧版 warm_beige 偏好', async () => {
+    const boot = createMockBootstrap({
+      theme: 'warm_beige' as unknown as AppPreferences['theme'],
+    });
+    const transport = createMockTransport(boot);
+    const host = createMockHost('tauri');
+
+    render(<WinAtlasWorkbench transport={transport} hostBridge={host} />);
+
+    // 旧版 warm_beige 偏好应自动规范化为 clean_white
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe('clean_white');
+    });
+
+    // 打开设置中心切换回暖纸浅色再切浅白模式，关闭时进入 exit 退场态并最终卸载
+    fireEvent.click(screen.getByLabelText('设置中心'));
+    const dialog = await screen.findByRole('dialog', { name: '设置中心' });
+    expect(dialog).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('暖纸浅色'));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe('light');
+    });
+
+    fireEvent.click(screen.getByText('浅白模式'));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe('clean_white');
+    });
+
+    fireEvent.click(screen.getByLabelText('关闭设置中心'));
+    expect(dialog).toHaveAttribute('data-state', 'exit');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '设置中心' })).not.toBeInTheDocument();
+    });
+  });
+
+  it('全局自定义右键菜单在文件夹/空白区弹出、支持在终端中打开，并放行原生输入框', async () => {
+    const boot = createMockBootstrap();
+    const transport = createMockTransport(boot);
+    const host = createMockHost('tauri');
+
+    render(<WinAtlasWorkbench transport={transport} hostBridge={host} />);
+    await waitFor(() => {
+      expect(screen.getByText('已识别应用')).toBeInTheDocument();
+    });
+
+    // 切到按文件夹应用视图
+    fireEvent.click(screen.getByRole('tab', { name: '应用' }));
+    await waitFor(() => {
+      expect(screen.getByText('按文件夹分类应用与残留')).toBeInTheDocument();
+    });
+
+    // 1. 右键点击文件夹卡片（C:\Users\Demo\AppData\Local）应弹出自定义右键菜单
+    const folderHeading = screen.getAllByText('C:\\Users\\Demo\\AppData\\Local')[0];
+    fireEvent.contextMenu(folderHeading);
+    const menu = await screen.findByRole('menu', { name: '上下文操作菜单' });
+    expect(menu).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '在资源管理器中打开' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: '在终端中打开' }));
+    await waitFor(() => {
+      expect(transport.openInTerminal).toHaveBeenCalledWith('C:\\Users\\Demo\\AppData\\Local');
+    });
+
+    // 2. 右键点击原生搜索框应放行原生菜单（不弹出自定义菜单）
+    const searchInput = screen.getByPlaceholderText('筛选文件夹路径、应用名或残留...');
+    fireEvent.contextMenu(searchInput);
+    await waitFor(() => {
+      expect(screen.queryByRole('menu', { name: '上下文操作菜单' })).not.toBeInTheDocument();
+    });
+
+    // 3. 右键点击空白区应弹出兜底菜单
+    fireEvent.contextMenu(screen.getByText('按文件夹分类应用与残留'));
+    await waitFor(() => {
+      expect(screen.getByRole('menu', { name: '上下文操作菜单' })).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: /重新扫描/ })).toBeInTheDocument();
+    });
+  });
+
+  it('右侧检视器提供打开终端与原地 ✓ 已复制 确认反馈', async () => {
+    const boot = createMockBootstrap();
+    const transport = createMockTransport(boot);
+    const host = createMockHost('tauri');
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(<WinAtlasWorkbench transport={transport} hostBridge={host} />);
+    await waitFor(() => {
+      expect(screen.getByText('OldToolCache')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('OldToolCache'));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '打开终端' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '打开终端' }));
+    expect(transport.openInTerminal).toHaveBeenCalledWith(
+      'C:\\Users\\Demo\\AppData\\Local\\OldToolCache',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '复制路径' }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('C:\\Users\\Demo\\AppData\\Local\\OldToolCache');
+      expect(screen.getByRole('button', { name: '✓ 已复制' })).toBeInTheDocument();
+    });
+  });
 });
