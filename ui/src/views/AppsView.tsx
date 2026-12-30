@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { AppIcon } from '../components/AppIcon';
 import { IconFolder, IconTrash } from '../components/Icons';
+import { SmoothCollapsible } from '../components/SmoothCollapsible';
 import type { WinAtlasTransport } from '../transport/types';
 import type {
   AppFolderGroupDto,
@@ -18,6 +19,10 @@ import { formatBytes } from '../utils/format';
 export type AppsGroupMode = 'folder' | 'function';
 type FolderKindFilter = 'all' | 'apps' | 'residue' | 'custom';
 type FolderSortBy = 'size_desc' | 'count_desc' | 'path_asc';
+
+/** 多文件夹总览下每张卡片首批渲染上限，避免单目录上百项残留拖慢首屏与手风琴切换 */
+const DEFAULT_FOLDER_APP_LIMIT = 15;
+const DEFAULT_FOLDER_RESIDUE_LIMIT = 10;
 
 interface AppsViewProps {
   transport: WinAtlasTransport;
@@ -70,6 +75,386 @@ const FOLDER_SORT_OPTIONS: Array<{ id: FolderSortBy; label: string }> = [
   { id: 'count_desc', label: '按数量' },
   { id: 'path_asc', label: '按路径' },
 ];
+
+interface AppRowItemProps {
+  transport: WinAtlasTransport;
+  revision: number;
+  app: AppListItemDto;
+  maxBytes: number;
+  folderPrefix?: string;
+  isSelected: boolean;
+  onSelectTarget: (target: SelectedTarget) => void;
+  onContextMenuApp?: (e: React.MouseEvent, app: AppListItemDto) => void;
+}
+
+const AppRowItem: React.FC<AppRowItemProps> = React.memo(
+  ({
+    transport,
+    revision,
+    app,
+    maxBytes,
+    folderPrefix,
+    isSelected,
+    onSelectTarget,
+    onContextMenuApp,
+  }) => {
+    const ratio = Math.min(100, Math.max(2, (app.displayBytes / Math.max(1, maxBytes)) * 100));
+    const displaySubPath = (() => {
+      const raw = app.installLocation || app.executablePath;
+      if (!raw) return '仅注册表记录';
+      if (folderPrefix && raw.toLowerCase().startsWith(`${folderPrefix.toLowerCase()}\\`)) {
+        return raw.slice(folderPrefix.length + 1);
+      }
+      return raw;
+    })();
+
+    return (
+      <button
+        type="button"
+        className={`wa-row-card ${isSelected ? 'is-selected' : ''}`}
+        onClick={() => onSelectTarget({ kind: 'app', appId: app.id })}
+        onContextMenu={(e) => onContextMenuApp?.(e, app)}
+      >
+        <div className="wa-row-main">
+          <div className="wa-row-top">
+            <AppIcon
+              transport={transport}
+              revision={revision}
+              appId={app.id}
+              name={app.name}
+              accentHex={app.accentHex}
+              size={24}
+            />
+            <span className="wa-row-title">{app.name}</span>
+            {app.version && (
+              <span className="wa-mono" style={{ fontSize: 10.5, color: 'var(--fg-muted)' }}>
+                v{app.version}
+              </span>
+            )}
+            <span
+              className="wa-badge"
+              style={{
+                color: app.accentHex,
+                background: `color-mix(in srgb, ${app.accentHex} 12%, transparent)`,
+              }}
+            >
+              {app.functionShortLabel}
+            </span>
+            <span className="wa-badge">{app.installSourceLabel}</span>
+            {app.functionOverridden && <span className="wa-badge is-ok">已手动归类</span>}
+            {app.missingInstallDir && <span className="wa-badge is-danger">目录已失效</span>}
+          </div>
+          <div className="wa-row-sub">
+            {app.publisher && <span>{app.publisher}</span>}
+            <span className="wa-mono" title={app.installLocation || app.executablePath || undefined}>
+              {displaySubPath}
+            </span>
+          </div>
+        </div>
+
+        <div className="wa-row-right">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span className="wa-mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
+              {app.attributedUnitCount} 单元
+            </span>
+            <span className="wa-size-num" style={{ minWidth: 74, textAlign: 'right' }}>
+              {formatBytes(app.displayBytes)}
+            </span>
+          </div>
+          <div className="wa-micro-bar" style={{ width: 118 }}>
+            <div
+              className="wa-micro-bar-fill"
+              style={{ width: `${ratio}%`, background: app.accentHex }}
+            />
+          </div>
+        </div>
+      </button>
+    );
+  },
+);
+
+interface ResidueRowItemProps {
+  unit: FileUnitListItemDto;
+  maxBytes: number;
+  isSelected: boolean;
+  onSelectTarget: (target: SelectedTarget) => void;
+  onPreviewCleanup: (paths: string[]) => Promise<void>;
+  onContextMenuResidue?: (e: React.MouseEvent, unit: FileUnitListItemDto) => void;
+}
+
+const ResidueRowItem: React.FC<ResidueRowItemProps> = React.memo(
+  ({
+    unit,
+    maxBytes,
+    isSelected,
+    onSelectTarget,
+    onPreviewCleanup,
+    onContextMenuResidue,
+  }) => {
+    const ratio = Math.min(100, Math.max(2, (unit.sizeBytes / Math.max(1, maxBytes)) * 100));
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        className={`wa-row-card wa-residue-row ${isSelected ? 'is-selected' : ''}`}
+        onClick={() => onSelectTarget({ kind: 'file_unit', unitId: unit.id })}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onSelectTarget({ kind: 'file_unit', unitId: unit.id });
+          }
+        }}
+        onContextMenu={(e) => onContextMenuResidue?.(e, unit)}
+      >
+        <div className="wa-row-main">
+          <div className="wa-row-top">
+            <span className="wa-residue-icon" aria-hidden="true">
+              <IconFolder size={13} />
+            </span>
+            <span className="wa-row-title">{unit.name}</span>
+            <span className="wa-badge is-danger">孤立残留</span>
+          </div>
+          <div className="wa-row-sub">
+            <span className="wa-mono" title={unit.path}>
+              {unit.path}
+            </span>
+            <span>{unit.ownerReason}</span>
+          </div>
+        </div>
+
+        <div className="wa-row-right">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button
+              type="button"
+              className="wa-btn wa-btn-sm wa-btn-danger"
+              onClick={(e) => {
+                e.stopPropagation();
+                void onPreviewCleanup([unit.path]);
+              }}
+              title="生成两阶段安全清理预览（移入 Windows 回收站）"
+            >
+              <IconTrash size={11} />
+              <span>清理预览</span>
+            </button>
+            <span
+              className="wa-size-num"
+              style={{ minWidth: 74, textAlign: 'right', color: 'var(--st-danger)' }}
+            >
+              {formatBytes(unit.sizeBytes)}
+            </span>
+          </div>
+          <div className="wa-micro-bar" style={{ width: 118 }}>
+            <div
+              className="wa-micro-bar-fill"
+              style={{ width: `${ratio}%`, background: 'var(--st-danger)' }}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  },
+);
+
+interface FolderCardProps {
+  transport: WinAtlasTransport;
+  revision: number;
+  group: AppFolderGroupDto;
+  maxItemBytes: number;
+  isOpen: boolean;
+  showAllItems: boolean;
+  selectedAppId: string | null;
+  selectedUnitId: string | null;
+  onToggle: (folderKey: string) => void;
+  onSelectTarget: (target: SelectedTarget) => void;
+  onRevealPath: (path: string) => void;
+  onPreviewCleanup: (paths: string[]) => Promise<void>;
+  onRemoveCustomDir: (path: string) => Promise<void>;
+  onContextMenuApp?: (e: React.MouseEvent, app: AppListItemDto) => void;
+  onContextMenuFolder?: (e: React.MouseEvent, group: AppFolderGroupDto) => void;
+  onContextMenuResidue?: (e: React.MouseEvent, unit: FileUnitListItemDto) => void;
+}
+
+/**
+ * 独立 memo 化的文件夹分组卡片：
+ * 折叠/展开某一张目录卡片或选中其中某一行时，仅重渲染受影响的该张卡片，绝不牵连其余十余个目录的数百行 DOM。
+ */
+const FolderCard: React.FC<FolderCardProps> = React.memo(
+  ({
+    transport,
+    revision,
+    group,
+    maxItemBytes,
+    isOpen,
+    showAllItems,
+    selectedAppId,
+    selectedUnitId,
+    onToggle,
+    onSelectTarget,
+    onRevealPath,
+    onPreviewCleanup,
+    onRemoveCustomDir,
+    onContextMenuApp,
+    onContextMenuFolder,
+    onContextMenuResidue,
+  }) => {
+    const [showAllApps, setShowAllApps] = useState(false);
+    const [showAllResidues, setShowAllResidues] = useState(false);
+    const isRealDir = group.groupKind !== 'registry_only';
+
+    const visibleApps =
+      showAllItems || showAllApps || group.apps.length <= DEFAULT_FOLDER_APP_LIMIT
+        ? group.apps
+        : group.apps.slice(0, DEFAULT_FOLDER_APP_LIMIT);
+    const hiddenAppCount = group.apps.length - visibleApps.length;
+
+    const visibleResidues =
+      showAllItems || showAllResidues || group.residueUnits.length <= DEFAULT_FOLDER_RESIDUE_LIMIT
+        ? group.residueUnits
+        : group.residueUnits.slice(0, DEFAULT_FOLDER_RESIDUE_LIMIT);
+    const hiddenResidueCount = group.residueUnits.length - visibleResidues.length;
+
+    return (
+      <section
+        className={`wa-folder-card ${group.groupKind === 'residue' ? 'is-residue-only' : ''} ${
+          isOpen ? '' : 'is-collapsed'
+        }`}
+        onContextMenu={(e) => onContextMenuFolder?.(e, group)}
+      >
+        <div
+          role="button"
+          tabIndex={0}
+          className="wa-folder-header"
+          aria-expanded={isOpen}
+          onClick={() => onToggle(group.folderKey)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onToggle(group.folderKey);
+            }
+          }}
+        >
+          <div className="wa-folder-header-left">
+            <span className={`wa-chevron ${isOpen ? 'is-open' : ''}`} aria-hidden="true">
+              ▸
+            </span>
+            <span
+              className={`wa-folder-icon ${group.groupKind === 'residue' ? 'is-residue' : ''}`}
+              aria-hidden="true"
+            >
+              <IconFolder size={14} />
+            </span>
+            <span className="wa-folder-path wa-mono" title={group.folderPath}>
+              {group.folderPath}
+            </span>
+            {group.appCount > 0 && <span className="wa-badge">{group.appCount} 应用</span>}
+            {group.residueCount > 0 && (
+              <span className="wa-badge is-danger">{group.residueCount} 残留</span>
+            )}
+            {group.isCustomDirectory && <span className="wa-badge is-info">自定义</span>}
+          </div>
+
+          <div className="wa-folder-header-right">
+            {isRealDir && (
+              <button
+                type="button"
+                className="wa-btn wa-btn-sm wa-btn-subtle"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRevealPath(group.folderPath);
+                }}
+                title="在资源管理器中打开此文件夹"
+              >
+                打开目录
+              </button>
+            )}
+            {group.isCustomDirectory && (
+              <button
+                type="button"
+                className="wa-btn wa-btn-sm wa-btn-subtle"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onRemoveCustomDir(group.folderPath);
+                }}
+                title="从自定义扫描目录列表中移除（不删除磁盘文件）"
+              >
+                移除
+              </button>
+            )}
+            <span className="wa-size-num" style={{ minWidth: 74, textAlign: 'right' }}>
+              {formatBytes(group.totalBytes)}
+            </span>
+          </div>
+        </div>
+
+        <SmoothCollapsible open={isOpen}>
+          <div className="wa-folder-body">
+            {visibleApps.map((app) => (
+              <AppRowItem
+                key={app.id}
+                transport={transport}
+                revision={revision}
+                app={app}
+                maxBytes={maxItemBytes}
+                folderPrefix={isRealDir ? group.folderPath : undefined}
+                isSelected={selectedAppId === app.id}
+                onSelectTarget={onSelectTarget}
+                onContextMenuApp={onContextMenuApp}
+              />
+            ))}
+
+            {hiddenAppCount > 0 && (
+              <button
+                type="button"
+                className="wa-btn wa-btn-sm wa-btn-subtle wa-folder-more-btn"
+                onClick={() => setShowAllApps(true)}
+              >
+                展开其余 {hiddenAppCount} 个应用（共 {group.apps.length} 个）
+              </button>
+            )}
+
+            {visibleResidues.length > 0 && (
+              <>
+                {group.apps.length > 0 && (
+                  <div className="wa-residue-divider">
+                    <span>
+                      同目录孤立残留（{group.residueCount} 项 · {formatBytes(group.residueBytes)}）
+                    </span>
+                  </div>
+                )}
+                {visibleResidues.map((unit) => (
+                  <ResidueRowItem
+                    key={unit.id}
+                    unit={unit}
+                    maxBytes={maxItemBytes}
+                    isSelected={selectedUnitId === unit.id}
+                    onSelectTarget={onSelectTarget}
+                    onPreviewCleanup={onPreviewCleanup}
+                    onContextMenuResidue={onContextMenuResidue}
+                  />
+                ))}
+                {hiddenResidueCount > 0 && (
+                  <button
+                    type="button"
+                    className="wa-btn wa-btn-sm wa-btn-subtle wa-folder-more-btn"
+                    onClick={() => setShowAllResidues(true)}
+                  >
+                    展开其余 {hiddenResidueCount} 项残留（共 {group.residueUnits.length} 项）
+                  </button>
+                )}
+              </>
+            )}
+
+            {group.apps.length === 0 && group.residueUnits.length === 0 && (
+              <div className="wa-folder-empty">
+                当前目录内暂未扫描到应用或残留，可点击顶栏「重新扫描」更新索引。
+              </div>
+            )}
+          </div>
+        </SmoothCollapsible>
+      </section>
+    );
+  },
+);
 
 export const AppsView: React.FC<AppsViewProps> = ({
   transport,
@@ -162,6 +547,13 @@ export const AppsView: React.FC<AppsViewProps> = ({
     query,
   ]);
 
+  const handleToggleFolder = useCallback((folderKey: string) => {
+    setCollapsedFolders((prev) => ({
+      ...prev,
+      [folderKey]: !prev[folderKey],
+    }));
+  }, []);
+
   const selectedAppId = selectedTarget?.kind === 'app' ? selectedTarget.appId : null;
   const selectedUnitId = selectedTarget?.kind === 'file_unit' ? selectedTarget.unitId : null;
   const funcMeta = selectedFunction
@@ -171,6 +563,7 @@ export const AppsView: React.FC<AppsViewProps> = ({
     selectedFolderKey && folderData
       ? folderData.groups.find((g) => g.folderKey === selectedFolderKey) ?? null
       : null;
+  const showAllInGroup = Boolean(selectedFolderKey || query.trim());
 
   const allExpanded =
     Boolean(folderData && folderData.groups.length > 0) &&
@@ -216,147 +609,6 @@ export const AppsView: React.FC<AppsViewProps> = ({
     } finally {
       setAddingBusy(false);
     }
-  };
-
-  const renderAppRow = (app: AppListItemDto, maxBytes: number, folderPrefix?: string) => {
-    const ratio = Math.min(100, Math.max(2, (app.displayBytes / Math.max(1, maxBytes)) * 100));
-    const displaySubPath = (() => {
-      const raw = app.installLocation || app.executablePath;
-      if (!raw) return '仅注册表记录';
-      if (
-        folderPrefix &&
-        raw.toLowerCase().startsWith(`${folderPrefix.toLowerCase()}\\`)
-      ) {
-        return raw.slice(folderPrefix.length + 1);
-      }
-      return raw;
-    })();
-
-    return (
-      <button
-        key={app.id}
-        type="button"
-        className={`wa-row-card ${selectedAppId === app.id ? 'is-selected' : ''}`}
-        onClick={() => onSelectTarget({ kind: 'app', appId: app.id })}
-        onContextMenu={(e) => onContextMenuApp?.(e, app)}
-      >
-        <div className="wa-row-main">
-          <div className="wa-row-top">
-            <AppIcon
-              transport={transport}
-              revision={revision}
-              appId={app.id}
-              name={app.name}
-              accentHex={app.accentHex}
-              size={24}
-            />
-            <span className="wa-row-title">{app.name}</span>
-            {app.version && (
-              <span className="wa-mono" style={{ fontSize: 10.5, color: 'var(--fg-muted)' }}>
-                v{app.version}
-              </span>
-            )}
-            <span
-              className="wa-badge"
-              style={{
-                color: app.accentHex,
-                background: `color-mix(in srgb, ${app.accentHex} 12%, transparent)`,
-              }}
-            >
-              {app.functionShortLabel}
-            </span>
-            <span className="wa-badge">{app.installSourceLabel}</span>
-            {app.functionOverridden && <span className="wa-badge is-ok">已手动归类</span>}
-            {app.missingInstallDir && <span className="wa-badge is-danger">目录已失效</span>}
-          </div>
-          <div className="wa-row-sub">
-            {app.publisher && <span>{app.publisher}</span>}
-            <span className="wa-mono" title={app.installLocation || app.executablePath || undefined}>
-              {displaySubPath}
-            </span>
-          </div>
-        </div>
-
-        <div className="wa-row-right">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span className="wa-mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
-              {app.attributedUnitCount} 单元
-            </span>
-            <span className="wa-size-num" style={{ minWidth: 74, textAlign: 'right' }}>
-              {formatBytes(app.displayBytes)}
-            </span>
-          </div>
-          <div className="wa-micro-bar" style={{ width: 118 }}>
-            <div
-              className="wa-micro-bar-fill"
-              style={{ width: `${ratio}%`, background: app.accentHex }}
-            />
-          </div>
-        </div>
-      </button>
-    );
-  };
-
-  const renderResidueRow = (unit: FileUnitListItemDto, maxBytes: number) => {
-    const ratio = Math.min(100, Math.max(2, (unit.sizeBytes / Math.max(1, maxBytes)) * 100));
-    return (
-      <div
-        key={unit.id}
-        role="button"
-        tabIndex={0}
-        className={`wa-row-card wa-residue-row ${selectedUnitId === unit.id ? 'is-selected' : ''}`}
-        onClick={() => onSelectTarget({ kind: 'file_unit', unitId: unit.id })}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onSelectTarget({ kind: 'file_unit', unitId: unit.id });
-          }
-        }}
-        onContextMenu={(e) => onContextMenuResidue?.(e, unit)}
-      >
-        <div className="wa-row-main">
-          <div className="wa-row-top">
-            <span className="wa-residue-icon" aria-hidden="true">
-              <IconFolder size={13} />
-            </span>
-            <span className="wa-row-title">{unit.name}</span>
-            <span className="wa-badge is-danger">孤立残留</span>
-          </div>
-          <div className="wa-row-sub">
-            <span className="wa-mono" title={unit.path}>
-              {unit.path}
-            </span>
-            <span>{unit.ownerReason}</span>
-          </div>
-        </div>
-
-        <div className="wa-row-right">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <button
-              type="button"
-              className="wa-btn wa-btn-sm wa-btn-danger"
-              onClick={(e) => {
-                e.stopPropagation();
-                void onPreviewCleanup([unit.path]);
-              }}
-              title="生成两阶段安全清理预览（移入 Windows 回收站）"
-            >
-              <IconTrash size={11} />
-              <span>清理预览</span>
-            </button>
-            <span className="wa-size-num" style={{ minWidth: 74, textAlign: 'right', color: 'var(--st-danger)' }}>
-              {formatBytes(unit.sizeBytes)}
-            </span>
-          </div>
-          <div className="wa-micro-bar" style={{ width: 118 }}>
-            <div
-              className="wa-micro-bar-fill"
-              style={{ width: `${ratio}%`, background: 'var(--st-danger)' }}
-            />
-          </div>
-        </div>
-      </div>
-    );
   };
 
   return (
@@ -583,123 +835,35 @@ export const AppsView: React.FC<AppsViewProps> = ({
           ) : (
             folderData.groups.map((group) => {
               const isOpen = !collapsedFolders[group.folderKey];
-              const isRealDir = group.groupKind !== 'registry_only';
+              const scopedAppId =
+                selectedAppId && group.apps.some((a) => a.id === selectedAppId)
+                  ? selectedAppId
+                  : null;
+              const scopedUnitId =
+                selectedUnitId && group.residueUnits.some((u) => u.id === selectedUnitId)
+                  ? selectedUnitId
+                  : null;
+
               return (
-                <section
+                <FolderCard
                   key={group.folderKey}
-                  className={`wa-folder-card ${group.groupKind === 'residue' ? 'is-residue-only' : ''}`}
-                  onContextMenu={(e) => onContextMenuFolder?.(e, group)}
-                >
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    className="wa-folder-header"
-                    aria-expanded={isOpen}
-                    onClick={() =>
-                      setCollapsedFolders((prev) => ({
-                        ...prev,
-                        [group.folderKey]: isOpen,
-                      }))
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setCollapsedFolders((prev) => ({
-                          ...prev,
-                          [group.folderKey]: isOpen,
-                        }));
-                      }
-                    }}
-                  >
-                    <div className="wa-folder-header-left">
-                      <span className={`wa-chevron ${isOpen ? 'is-open' : ''}`} aria-hidden="true">
-                        ▸
-                      </span>
-                      <span
-                        className={`wa-folder-icon ${group.groupKind === 'residue' ? 'is-residue' : ''}`}
-                        aria-hidden="true"
-                      >
-                        <IconFolder size={14} />
-                      </span>
-                      <span className="wa-folder-path wa-mono" title={group.folderPath}>
-                        {group.folderPath}
-                      </span>
-                      {group.appCount > 0 && (
-                        <span className="wa-badge">{group.appCount} 应用</span>
-                      )}
-                      {group.residueCount > 0 && (
-                        <span className="wa-badge is-danger">{group.residueCount} 残留</span>
-                      )}
-                      {group.isCustomDirectory && (
-                        <span className="wa-badge is-info">自定义</span>
-                      )}
-                    </div>
-
-                    <div className="wa-folder-header-right">
-                      {isRealDir && (
-                        <button
-                          type="button"
-                          className="wa-btn wa-btn-sm wa-btn-subtle"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onRevealPath(group.folderPath);
-                          }}
-                          title="在资源管理器中打开此文件夹"
-                        >
-                          打开目录
-                        </button>
-                      )}
-                      {group.isCustomDirectory && (
-                        <button
-                          type="button"
-                          className="wa-btn wa-btn-sm wa-btn-subtle"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void onRemoveCustomDir(group.folderPath);
-                          }}
-                          title="从自定义扫描目录列表中移除（不删除磁盘文件）"
-                        >
-                          移除
-                        </button>
-                      )}
-                      <span className="wa-size-num" style={{ minWidth: 74, textAlign: 'right' }}>
-                        {formatBytes(group.totalBytes)}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className={`wa-collapsible ${isOpen ? 'is-open' : ''}`}>
-                    <div className="wa-collapsible-inner">
-                      <div className="wa-folder-body">
-                        {group.apps.map((app) =>
-                          renderAppRow(app, folderData.maxItemBytes, isRealDir ? group.folderPath : undefined),
-                        )}
-
-                        {group.residueUnits.length > 0 && (
-                          <>
-                            {group.apps.length > 0 && (
-                              <div className="wa-residue-divider">
-                                <span>
-                                  同目录孤立残留（{group.residueCount} 项 ·{' '}
-                                  {formatBytes(group.residueBytes)}）
-                                </span>
-                              </div>
-                            )}
-                            {group.residueUnits.map((unit) =>
-                              renderResidueRow(unit, folderData.maxItemBytes),
-                            )}
-                          </>
-                        )}
-
-                        {group.apps.length === 0 && group.residueUnits.length === 0 && (
-                          <div className="wa-folder-empty">
-                            当前目录内暂未扫描到应用或残留，可点击顶栏「重新扫描」更新索引。
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </section>
+                  transport={transport}
+                  revision={revision}
+                  group={group}
+                  maxItemBytes={folderData.maxItemBytes}
+                  isOpen={isOpen}
+                  showAllItems={showAllInGroup}
+                  selectedAppId={scopedAppId}
+                  selectedUnitId={scopedUnitId}
+                  onToggle={handleToggleFolder}
+                  onSelectTarget={onSelectTarget}
+                  onRevealPath={onRevealPath}
+                  onPreviewCleanup={onPreviewCleanup}
+                  onRemoveCustomDir={onRemoveCustomDir}
+                  onContextMenuApp={onContextMenuApp}
+                  onContextMenuFolder={onContextMenuFolder}
+                  onContextMenuResidue={onContextMenuResidue}
+                />
               );
             })
           )
@@ -713,7 +877,18 @@ export const AppsView: React.FC<AppsViewProps> = ({
           </div>
         ) : (
           <>
-            {funcData.items.map((app) => renderAppRow(app, funcData.maxItemBytes))}
+            {funcData.items.map((app) => (
+              <AppRowItem
+                key={app.id}
+                transport={transport}
+                revision={revision}
+                app={app}
+                maxBytes={funcData.maxItemBytes}
+                isSelected={selectedAppId === app.id}
+                onSelectTarget={onSelectTarget}
+                onContextMenuApp={onContextMenuApp}
+              />
+            ))}
             {funcData.hasMore && (
               <div style={{ textAlign: 'center', padding: 8 }}>
                 <button

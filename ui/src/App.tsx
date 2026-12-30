@@ -669,6 +669,7 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
   );
 
   const ctxMenu = useContextMenuController(buildFallbackContextEntries);
+  const openContextMenu = ctxMenu.openContextMenu;
 
   const openFolderContextMenu = useCallback(
     (
@@ -741,10 +742,10 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
           },
         );
       }
-      ctxMenu.openContextMenu(e, entries);
+      openContextMenu(e, entries);
     },
     [
-      ctxMenu,
+      openContextMenu,
       handleCopyText,
       handleLocatePath,
       handleOpenInTerminal,
@@ -810,10 +811,10 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
           onSelect: () => handleSelectTargetAndReveal({ kind: 'app', appId: app.id }),
         },
       ];
-      ctxMenu.openContextMenu(e, entries);
+      openContextMenu(e, entries);
     },
     [
-      ctxMenu,
+      openContextMenu,
       handleCopyText,
       handleLocatePath,
       handleOpenInTerminal,
@@ -864,10 +865,10 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
           onSelect: () => void handlePreviewCleanup([unit.path]),
         },
       ];
-      ctxMenu.openContextMenu(e, entries);
+      openContextMenu(e, entries);
     },
     [
-      ctxMenu,
+      openContextMenu,
       handleCopyText,
       handleLocatePath,
       handleOpenInTerminal,
@@ -915,9 +916,9 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
           },
         );
       }
-      ctxMenu.openContextMenu(e, entries);
+      openContextMenu(e, entries);
     },
-    [ctxMenu, handleCopyText, handleOpenInTerminal, handlePreviewCleanup, handleRevealPath],
+    [openContextMenu, handleCopyText, handleOpenInTerminal, handlePreviewCleanup, handleRevealPath],
   );
 
   const openTreeNodeContextMenu = useCallback(

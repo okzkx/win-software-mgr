@@ -535,6 +535,23 @@ describe('WinAtlasWorkbench 双宿 UI 契约', () => {
       expect(transport.getAppIcons).toHaveBeenCalled();
     });
 
+    // 切到按文件夹视图，验证文件夹手风琴收起后卸载内部 DOM、重新点击立即展开
+    const folderHeader = screen
+      .getAllByText('C:\\Users\\Demo\\AppData\\Local')
+      .map((el) => el.closest('[aria-expanded]'))
+      .find(Boolean) as HTMLElement;
+    expect(folderHeader).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(folderHeader);
+    expect(folderHeader).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => {
+      expect(screen.queryByText('OldToolCache')).not.toBeInTheDocument();
+    });
+    fireEvent.click(folderHeader);
+    expect(folderHeader).toHaveAttribute('aria-expanded', 'true');
+    await waitFor(() => {
+      expect(screen.getByText('OldToolCache')).toBeInTheDocument();
+    });
+
     // 切到按功能视图
     fireEvent.click(screen.getByRole('tab', { name: '按功能' }));
     await waitFor(() => {

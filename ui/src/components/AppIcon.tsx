@@ -27,7 +27,7 @@ function getFallbackGlyph(name: string): string {
  * - 优先通过批量图标缓存展示真实 Windows 程序/商店/工程图标；
  * - 未找到图标或加载中时展示以功能色柔和染底的圆角首字母徽章，避免出现破图或千篇一律的空白方块。
  */
-export const AppIcon: React.FC<AppIconProps> = ({
+export const AppIcon: React.FC<AppIconProps> = React.memo(({
   transport,
   revision,
   appId,
@@ -35,14 +35,16 @@ export const AppIcon: React.FC<AppIconProps> = ({
   accentHex,
   size = 24,
 }) => {
-  const [src, setSrc] = useState<string | null | undefined>(() =>
-    getCachedAppIcon(transport, revision, appId),
-  );
+  const initialCached = getCachedAppIcon(transport, revision, appId);
+  const [src, setSrc] = useState<string | null | undefined>(initialCached);
   const [imgFailed, setImgFailed] = useState(false);
+  const [animateReveal, setAnimateReveal] = useState(initialCached === undefined);
 
   useEffect(() => {
     setImgFailed(false);
-    setSrc(getCachedAppIcon(transport, revision, appId));
+    const cached = getCachedAppIcon(transport, revision, appId);
+    setSrc(cached);
+    setAnimateReveal(cached === undefined);
     return subscribeAppIcon(transport, revision, appId, () => {
       setSrc(getCachedAppIcon(transport, revision, appId));
     });
@@ -76,7 +78,8 @@ export const AppIcon: React.FC<AppIconProps> = ({
           width={size}
           height={size}
           alt=""
-          className="wa-app-icon-img"
+          decoding="async"
+          className={`wa-app-icon-img ${animateReveal ? 'is-reveal' : ''}`}
           draggable={false}
           onError={() => setImgFailed(true)}
         />
@@ -85,4 +88,4 @@ export const AppIcon: React.FC<AppIconProps> = ({
       )}
     </span>
   );
-};
+});

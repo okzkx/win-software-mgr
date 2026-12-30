@@ -921,7 +921,10 @@
   width: 100%;
   height: 100%;
   object-fit: contain;
-  animation: wa-icon-fade-in 160ms ease both;
+}
+
+.wa-root .wa-app-icon-img.is-reveal {
+  animation: wa-icon-fade-in 150ms ease both;
 }
 
 @keyframes wa-icon-fade-in {
@@ -1008,7 +1011,13 @@
   text-align: left;
   color: var(--fg-primary);
   font-family: var(--font-ui);
+  contain: layout style;
   transition: background 110ms ease, border-color 110ms ease, box-shadow 110ms ease;
+}
+
+.wa-root .wa-list-scroll .wa-row-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
 }
 
 .wa-root .wa-row-card:hover {
@@ -1097,6 +1106,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  contain: layout style;
 }
 
 .wa-root .wa-list-scroll > * {
@@ -1152,6 +1162,7 @@
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-card);
   overflow: hidden;
+  contain: layout style;
 }
 
 .wa-root .wa-folder-card.is-residue-only {
@@ -1167,7 +1178,11 @@
   background: color-mix(in srgb, var(--bg-elevated) 42%, var(--bg-surface));
   border-bottom: 1px solid var(--border-subtle);
   cursor: pointer;
-  transition: background 130ms ease;
+  transition: background 130ms ease, border-color 150ms ease;
+}
+
+.wa-root .wa-folder-card.is-collapsed .wa-folder-header {
+  border-bottom-color: transparent;
 }
 
 .wa-root .wa-folder-header:hover {
@@ -1231,19 +1246,13 @@
   white-space: nowrap;
 }
 
-/* Grid 0fr <-> 1fr 零跳动折叠过渡 */
-.wa-root .wa-collapsible {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows 210ms cubic-bezier(0.22, 1, 0.36, 1);
+/* 高性能可中断折叠容器（收起后卸载子 DOM + 钳位高度 + 内层合成位移淡入） */
+.wa-root .wa-collapse-outer {
+  overflow: visible;
 }
 
-.wa-root .wa-collapsible.is-open {
-  grid-template-rows: 1fr;
-}
-
-.wa-root .wa-collapsible-inner {
-  overflow: hidden;
+.wa-root .wa-collapse-inner {
+  min-height: 0;
 }
 
 .wa-root .wa-folder-body {
@@ -1251,6 +1260,11 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.wa-root .wa-folder-more-btn {
+  align-self: center;
+  margin-top: 2px;
 }
 
 .wa-root .wa-residue-divider {
