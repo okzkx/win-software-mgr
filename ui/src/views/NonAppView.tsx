@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { WinAtlasTransport } from '../transport/types';
 import type {
+  FileUnitListItemDto,
   ListFileUnitsDto,
   NonAppBucketDto,
   NonAppCategory,
@@ -18,6 +19,7 @@ interface NonAppViewProps {
   selectedTarget: SelectedTarget | null;
   onSelectCategory: (cat: NonAppCategory | null) => void;
   onSelectTarget: (target: SelectedTarget) => void;
+  onContextMenuUnit?: (e: React.MouseEvent, unit: FileUnitListItemDto) => void;
 }
 
 const SORT_OPTIONS: Array<{
@@ -39,6 +41,7 @@ export const NonAppView: React.FC<NonAppViewProps> = ({
   selectedTarget,
   onSelectCategory,
   onSelectTarget,
+  onContextMenuUnit,
 }) => {
   const [sortBy, setSortBy] = useState<'size_desc' | 'files_desc' | 'name_asc' | 'modified_desc'>(
     'size_desc',
@@ -158,6 +161,7 @@ export const NonAppView: React.FC<NonAppViewProps> = ({
                   type="button"
                   className={`wa-row-card ${selectedUnitId === unit.id ? 'is-selected' : ''}`}
                   onClick={() => onSelectTarget({ kind: 'file_unit', unitId: unit.id })}
+                  onContextMenu={(e) => onContextMenuUnit?.(e, unit)}
                 >
                   <div className="wa-row-main">
                     <div className="wa-row-top">

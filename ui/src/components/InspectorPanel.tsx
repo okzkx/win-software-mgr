@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { WinAtlasTransport } from '../transport/types';
 import type {
   AppInspectorDto,
@@ -12,6 +12,7 @@ import type {
 } from '../types';
 import { formatBytes, formatCount, formatTimestamp } from '../utils/format';
 import { AppIcon } from './AppIcon';
+import { copyTextSafely } from './ContextMenu';
 import { IconTrash } from './Icons';
 
 interface InspectorPanelProps {
@@ -24,6 +25,7 @@ interface InspectorPanelProps {
   onSelectTarget: (target: SelectedTarget) => void;
   onLocatePath: (path: string) => void;
   onRevealPath: (path: string) => void;
+  onOpenInTerminal: (path: string) => void;
   onLaunchApp: (exePath: string) => void;
   onOverrideAppFunction: (appId: string, cat: FunctionCategory) => Promise<void>;
   onClearAppFunctionOverride: (appId: string) => Promise<void>;
@@ -33,6 +35,7 @@ interface InspectorPanelProps {
   onClearPathOverride: (path: string) => Promise<void>;
   onToggleContainerDir: (path: string) => Promise<void>;
   onPreviewCleanup: (paths: string[]) => Promise<void>;
+  onNotify?: (msg: string) => void;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -45,6 +48,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onSelectTarget,
   onLocatePath,
   onRevealPath,
+  onOpenInTerminal,
   onLaunchApp,
   onOverrideAppFunction,
   onClearAppFunctionOverride,
@@ -54,6 +58,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onClearPathOverride,
   onToggleContainerDir,
   onPreviewCleanup,
+  onNotify,
 }) => {
   const [appDetail, setAppDetail] = useState<AppInspectorDto | null>(null);
   const [unitDetail, setUnitDetail] = useState<FileUnitInspectorDto | null>(null);
@@ -61,6 +66,41 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
+  const [copiedPathKey, setCopiedPathKey] = useState<string | null>(null);
+  const [noteSavedFlash, setNoteSavedFlash] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const noteTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setCopiedPathKey(null);
+    setNoteSavedFlash(false);
+  }, [selectedTarget]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (noteTimerRef.current !== null) window.clearTimeout(noteTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyPath = async (key: string, path: string) => {
+    const ok = await copyTextSafely(path);
+    if (ok) {
+      setCopiedPathKey(key);
+      onNotify?.(`已复制路径：${path}`);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedPathKey(null), 1400);
+    } else {
+      onNotify?.('复制路径失败，请手动复制下方路径代码块');
+    }
+  };
+
+  const handleSaveNote = async (appId: string) => {
+    await onSetAppNote(appId, noteDraft.trim() || null);
+    setNoteSavedFlash(true);
+    if (noteTimerRef.current !== null) window.clearTimeout(noteTimerRef.current);
+    noteTimerRef.current = window.setTimeout(() => setNoteSavedFlash(false), 1400);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -199,10 +239,29 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {openPath && (
               <button
                 type="button"
-                className="wa-btn wa-btn-primary wa-btn-sm"
+                className="wa-btn wa-btn-active-soft wa-btn-sm"
                 onClick={() => onRevealPath(openPath)}
               >
                 打开安装目录
+              </button>
+            )}
+            {openPath && (
+              <button
+                type="button"
+                className="wa-btn wa-btn-sm"
+                onClick={() => onOpenInTerminal(openPath)}
+              >
+                打开终端
+              </button>
+            )}
+            {openPath && (
+              <button
+                type="button"
+                className={`wa-btn wa-btn-sm ${copiedPathKey === `app:${appDetail.id}` ? 'wa-btn-ok-flash' : ''}`}
+                style={{ minWidth: 74, justifyContent: 'center' }}
+                onClick={() => void handleCopyPath(`app:${appDetail.id}`, openPath)}
+              >
+                {copiedPathKey === `app:${appDetail.id}` ? '✓ 已复制' : '复制路径'}
               </button>
             )}
             {openPath && (
@@ -325,10 +384,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             />
             <button
               type="button"
-              className="wa-btn wa-btn-sm"
-              onClick={() => void onSetAppNote(appDetail.id, noteDraft.trim() || null)}
+              className={`wa-btn wa-btn-sm ${noteSavedFlash ? 'wa-btn-ok-flash' : ''}`}
+              style={{ minWidth: 74, justifyContent: 'center' }}
+              onClick={() => void handleSaveNote(appDetail.id)}
             >
-              保存备注
+              {noteSavedFlash ? '✓ 已保存' : '保存备注'}
             </button>
           </div>
         </div>
@@ -411,10 +471,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             <button
               type="button"
-              className="wa-btn wa-btn-primary wa-btn-sm"
+              className="wa-btn wa-btn-active-soft wa-btn-sm"
               onClick={() => onRevealPath(unitDetail.path)}
             >
               资源管理器定位
+            </button>
+            <button
+              type="button"
+              className="wa-btn wa-btn-sm"
+              onClick={() => onOpenInTerminal(unitDetail.path)}
+            >
+              打开终端
+            </button>
+            <button
+              type="button"
+              className={`wa-btn wa-btn-sm ${copiedPathKey === `unit:${unitDetail.id}` ? 'wa-btn-ok-flash' : ''}`}
+              style={{ minWidth: 74, justifyContent: 'center' }}
+              onClick={() => void handleCopyPath(`unit:${unitDetail.id}`, unitDetail.path)}
+            >
+              {copiedPathKey === `unit:${unitDetail.id}` ? '✓ 已复制' : '复制路径'}
             </button>
             <button
               type="button"
@@ -556,10 +631,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             <button
               type="button"
-              className="wa-btn wa-btn-primary wa-btn-sm"
+              className="wa-btn wa-btn-active-soft wa-btn-sm"
               onClick={() => onRevealPath(treeDetail.fullPath)}
             >
               资源管理器定位
+            </button>
+            <button
+              type="button"
+              className="wa-btn wa-btn-sm"
+              onClick={() => onOpenInTerminal(treeDetail.fullPath)}
+            >
+              打开终端
+            </button>
+            <button
+              type="button"
+              className={`wa-btn wa-btn-sm ${copiedPathKey === `tree:${treeDetail.fullPath}` ? 'wa-btn-ok-flash' : ''}`}
+              style={{ minWidth: 74, justifyContent: 'center' }}
+              onClick={() => void handleCopyPath(`tree:${treeDetail.fullPath}`, treeDetail.fullPath)}
+            >
+              {copiedPathKey === `tree:${treeDetail.fullPath}` ? '✓ 已复制' : '复制路径'}
             </button>
             {treeDetail.linkedAppId && (
               <button

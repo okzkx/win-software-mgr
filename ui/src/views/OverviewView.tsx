@@ -3,6 +3,9 @@ import { AppIcon } from '../components/AppIcon';
 import { IconFolder } from '../components/Icons';
 import type { WinAtlasTransport } from '../transport/types';
 import type {
+  AppListItemDto,
+  FileUnitListItemDto,
+  FolderBucketDto,
   FunctionCategory,
   NonAppCategory,
   OverviewDto,
@@ -21,6 +24,9 @@ interface OverviewViewProps {
   onJumpNonApp: (cat: NonAppCategory | null) => void;
   onSelectTarget: (target: SelectedTarget) => void;
   onLocatePath: (path: string) => void;
+  onContextMenuFolderBucket?: (e: React.MouseEvent, bucket: FolderBucketDto) => void;
+  onContextMenuApp?: (e: React.MouseEvent, app: AppListItemDto) => void;
+  onContextMenuUnit?: (e: React.MouseEvent, unit: FileUnitListItemDto) => void;
 }
 
 export const OverviewView: React.FC<OverviewViewProps> = ({
@@ -34,6 +40,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onJumpNonApp,
   onSelectTarget,
   onLocatePath,
+  onContextMenuFolderBucket,
+  onContextMenuApp,
+  onContextMenuUnit,
 }) => {
   if (!overview) {
     return (
@@ -272,6 +281,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   className="wa-row-card"
                   style={{ flexDirection: 'column', alignItems: 'stretch', gap: 5 }}
                   onClick={() => onJumpFolder(bucket.folderKey)}
+                  onContextMenu={(e) => onContextMenuFolderBucket?.(e, bucket)}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <div className="wa-row-top" style={{ minWidth: 0 }}>
@@ -419,59 +429,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </section>
       </div>
 
-      {overview.folderBuckets && overview.folderBuckets.length > 0 && (
-        <section className="wa-card">
-          <div className="wa-card-header">
-            <span className="wa-card-title">按文件夹分布（应用与残留 · 点击直达）</span>
-            <button
-              type="button"
-              className="wa-btn wa-btn-sm wa-btn-subtle"
-              onClick={() => onJumpFolder(null)}
-            >
-              查看全部 {overview.folderBuckets.length} 个文件夹 →
-            </button>
-          </div>
-          <div className="wa-folder-overview-grid">
-            {overview.folderBuckets
-              .filter((b) => b.groupKind !== 'registry_only')
-              .slice(0, 8)
-              .map((bucket) => (
-                <button
-                  key={bucket.folderKey}
-                  type="button"
-                  className="wa-row-card"
-                  style={{ flexDirection: 'column', alignItems: 'stretch', gap: 5 }}
-                  onClick={() => onJumpFolder(bucket.folderKey)}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <div className="wa-row-top" style={{ minWidth: 0 }}>
-                      <span
-                        className={`wa-folder-icon ${bucket.groupKind === 'residue' ? 'is-residue' : ''}`}
-                        aria-hidden="true"
-                      >
-                        <IconFolder size={13} />
-                      </span>
-                      <span className="wa-row-title wa-mono" style={{ fontSize: 12 }} title={bucket.folderPath}>
-                        {bucket.folderPath}
-                      </span>
-                    </div>
-                    <span className="wa-size-num" style={{ fontSize: 12 }}>
-                      {formatBytes(bucket.totalBytes)}
-                    </span>
-                  </div>
-                  <div className="wa-chip-group">
-                    {bucket.appCount > 0 && <span className="wa-badge">{bucket.appCount} 应用</span>}
-                    {bucket.residueCount > 0 && (
-                      <span className="wa-badge is-danger">{bucket.residueCount} 残留</span>
-                    )}
-                    {bucket.isCustomDirectory && <span className="wa-badge is-info">自定义</span>}
-                  </div>
-                </button>
-              ))}
-          </div>
-        </section>
-      )}
-
       <div className="wa-two-col">
         <section className="wa-card">
           <div className="wa-card-header">
@@ -484,6 +441,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 type="button"
                 className="wa-row-card"
                 onClick={() => onSelectTarget({ kind: 'app', appId: app.id })}
+                onContextMenu={(e) => onContextMenuApp?.(e, app)}
               >
                 <div className="wa-row-top" style={{ minWidth: 0, flex: 1 }}>
                   <AppIcon
@@ -524,6 +482,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 type="button"
                 className="wa-row-card"
                 onClick={() => onSelectTarget({ kind: 'file_unit', unitId: unit.id })}
+                onContextMenu={(e) => onContextMenuUnit?.(e, unit)}
               >
                 <div className="wa-row-top" style={{ minWidth: 0, flex: 1 }}>
                   <span className="wa-dot" style={{ background: unit.accentHex }} />
