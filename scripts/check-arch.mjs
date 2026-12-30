@@ -75,6 +75,30 @@ if (!csp.includes("font-src 'self' data:")) {
   errors.push("src-tauri/tauri.conf.json CSP 必须显式放行 font-src 'self' data:");
 }
 
+const nsis = tauriConf?.bundle?.windows?.nsis;
+if (!nsis || nsis.installMode !== 'both' || !Array.isArray(nsis.languages) || !nsis.languages.includes('SimpChinese')) {
+  errors.push('src-tauri/tauri.conf.json bundle.windows.nsis 必须配置 installMode: "both" 且包含 SimpChinese');
+}
+
+// 5. theme.css 三主题与 SEP-1865 防漂白派生红线
+const themeCss = fs.readFileSync(path.join(root, 'ui/src/styles/theme.css'), 'utf8');
+if (!themeCss.includes("[data-theme='clean_white']")) {
+  errors.push("ui/src/styles/theme.css 必须提供 clean_white 浅白模式主题");
+}
+const lightBlockMatch = themeCss.match(/\.wa-root,\s*\.wa-root\[data-theme='light'\]\s*\{([\s\S]*?)\}/);
+if (lightBlockMatch) {
+  const lightBody = lightBlockMatch[1];
+  for (const prop of ['--bg-topbar', '--bg-rail']) {
+    const lineMatch = lightBody.match(new RegExp(`${prop}:[^;]+;`));
+    if (
+      lineMatch &&
+      (lineMatch[0].includes('--bg-surface') || lineMatch[0].includes('--color-background-secondary'))
+    ) {
+      errors.push(`ui/src/styles/theme.css 暖纸主题 ${prop} 严禁绑定 --bg-surface / --color-background-secondary（防 MCP 宿主漂白）`);
+    }
+  }
+}
+
 const caps = JSON.parse(
   fs.readFileSync(path.join(root, 'src-tauri/capabilities/default.json'), 'utf8'),
 );

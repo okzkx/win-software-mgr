@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { usePresence } from '../utils/presence';
 import { IconClose } from './Icons';
 
 interface ShortcutsModalProps {
@@ -12,7 +13,21 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({
   isDesktopFull,
   onClose,
 }) => {
-  if (!open) return null;
+  const { mounted, dataState } = usePresence(open, 150);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  if (!mounted) return null;
 
   const items: Array<{ keys: string; desc: string }> = [
     { keys: 'Ctrl + K', desc: '打开全局命令面板与全盘单文件快速反查' },
@@ -36,11 +51,13 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="快捷键速查表"
+      aria-hidden={dataState === 'exit' || undefined}
+      data-state={dataState}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="wa-dialog-card" style={{ width: 'min(520px, 92vw)' }}>
+      <div className="wa-dialog-card" data-state={dataState} style={{ width: 'min(520px, 92vw)' }}>
         <div className="wa-modal-header">
           <span style={{ fontWeight: 700 }}>快捷键速查表</span>
           <button type="button" className="wa-icon-btn" onClick={onClose} aria-label="关闭">

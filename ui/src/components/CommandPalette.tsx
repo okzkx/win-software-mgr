@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { WinAtlasTransport } from '../transport/types';
 import type { ActiveViewId, AppListItemDto, OverviewDto } from '../types';
 import { formatBytes } from '../utils/format';
+import { usePresence } from '../utils/presence';
 import { AppIcon } from './AppIcon';
 import { IconSearch } from './Icons';
 
@@ -42,6 +43,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const { mounted, dataState } = usePresence(open, 150);
 
   useEffect(() => {
     if (open) {
@@ -142,7 +144,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     return combined.slice(0, 14);
   }, [query, overview, onSelectView, onStartScan, onOpenSettings, onSelectApp, onGlobalSearch]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const safeIdx = Math.min(selectedIdx, Math.max(0, entries.length - 1));
 
@@ -152,11 +154,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="全局检索与命令面板"
+      aria-hidden={dataState === 'exit' || undefined}
+      data-state={dataState}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="wa-dialog-card" style={{ width: 'min(560px, 92vw)' }}>
+      <div className="wa-dialog-card" data-state={dataState} style={{ width: 'min(560px, 92vw)' }}>
         <div
           style={{
             display: 'flex',

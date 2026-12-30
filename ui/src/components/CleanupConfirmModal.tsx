@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { CleanupExecutionReport, CleanupPlan } from '../types';
 import { formatBytes, formatCount } from '../utils/format';
+import { usePresence, useRetainedValue } from '../utils/presence';
 import { IconClose, IconShield, IconTrash } from './Icons';
 
 interface CleanupConfirmModalProps {
@@ -33,13 +34,18 @@ export const CleanupConfirmModal: React.FC<CleanupConfirmModalProps> = ({
 }) => {
   const [checked, setChecked] = useState(false);
   const [note, setNote] = useState('已核对归属与风险等级，确认安全移入 Windows 回收站');
+  const { mounted, dataState } = usePresence(Boolean(plan), 160);
+  const displayPlan = useRetainedValue(plan);
+  const displayResult = plan ? result : null;
 
   React.useEffect(() => {
-    setChecked(false);
-    setNote('已核对归属与风险等级，确认安全移入 Windows 回收站');
+    if (plan) {
+      setChecked(false);
+      setNote('已核对归属与风险等级，确认安全移入 Windows 回收站');
+    }
   }, [plan?.plan_id]);
 
-  if (!plan) return null;
+  if (!mounted || !displayPlan) return null;
 
   return (
     <div
@@ -47,11 +53,13 @@ export const CleanupConfirmModal: React.FC<CleanupConfirmModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="两阶段安全清理预览与确认"
+      aria-hidden={dataState === 'exit' || undefined}
+      data-state={dataState}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !executing) onClose();
       }}
     >
-      <div className="wa-dialog-card">
+      <div className="wa-dialog-card" data-state={dataState}>
         <div className="wa-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <IconShield size={15} />
@@ -74,13 +82,13 @@ export const CleanupConfirmModal: React.FC<CleanupConfirmModalProps> = ({
             style={{ padding: 10, gap: 6, background: 'var(--bg-surface)' }}
           >
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-              <span className="wa-badge is-info">计划编号：{plan.plan_id}</span>
-              <span className="wa-badge is-ok">可放行：{plan.allowed_count} 项</span>
-              {plan.blocked_count > 0 && (
-                <span className="wa-badge is-danger">已拦截：{plan.blocked_count} 项</span>
+              <span className="wa-badge is-info">计划编号：{displayPlan.plan_id}</span>
+              <span className="wa-badge is-ok">可放行：{displayPlan.allowed_count} 项</span>
+              {displayPlan.blocked_count > 0 && (
+                <span className="wa-badge is-danger">已拦截：{displayPlan.blocked_count} 项</span>
               )}
               <span className="wa-mono" style={{ marginLeft: 'auto', fontWeight: 700 }}>
-                预计释放 {formatBytes(plan.estimated_reclaim_bytes)}
+                预计释放 {formatBytes(displayPlan.estimated_reclaim_bytes)}
               </span>
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--fg-secondary)' }}>
@@ -89,7 +97,7 @@ export const CleanupConfirmModal: React.FC<CleanupConfirmModalProps> = ({
             </div>
           </div>
 
-          {plan.items.map((item) => (
+          {displayPlan.items.map((item) => (
             <div
               key={item.path}
               className="wa-card"
@@ -135,9 +143,9 @@ export const CleanupConfirmModal: React.FC<CleanupConfirmModalProps> = ({
             </div>
           )}
 
-          {result ? (
+          {displayResult ? (
             <div
-              className="wa-card"
+              className="wa-card wa-card-just-succeeded"
               style={{
                 background: 'var(--st-ok-bg)',
                 borderColor: 'var(--st-ok)',
@@ -145,15 +153,15 @@ export const CleanupConfirmModal: React.FC<CleanupConfirmModalProps> = ({
               }}
             >
               <div style={{ fontWeight: 700, color: 'var(--st-ok)' }}>
-                清理完成：成功 {result.succeeded_count} 项 · 跳过 {result.skipped_count} 项 · 失败{' '}
-                {result.failed_count} 项（释放 {formatBytes(result.reclaimed_bytes)}）
+                ✓ 清理完成：成功 {displayResult.succeeded_count} 项 · 跳过 {displayResult.skipped_count} 项 · 失败{' '}
+                {displayResult.failed_count} 项（释放 {formatBytes(displayResult.reclaimed_bytes)}）
               </div>
               <div style={{ fontSize: 12, color: 'var(--fg-primary)' }}>
-                {result.recovery_hint}
+                {displayResult.recovery_hint}
               </div>
             </div>
           ) : (
-            plan.allowed_count > 0 && (
+            displayPlan.allowed_count > 0 && (
               <div className="wa-card" style={{ padding: 10, gap: 8 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
                   <input
@@ -181,9 +189,9 @@ export const CleanupConfirmModal: React.FC<CleanupConfirmModalProps> = ({
             disabled={executing}
             onClick={onClose}
           >
-            {result ? '完成并关闭' : '取消'}
+            {displayResult ? '完成并关闭' : '取消'}
           </button>
-          {!result && plan.allowed_count > 0 && (
+          {!displayResult && displayPlan.allowed_count > 0 && (
             <button
               type="button"
               className="wa-btn wa-btn-danger"

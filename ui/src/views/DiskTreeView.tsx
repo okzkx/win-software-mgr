@@ -25,6 +25,7 @@ interface DiskTreeViewProps {
   onSelectTarget: (target: SelectedTarget) => void;
   onJumpToApp: (appId: string) => void;
   onToggleDriveAndScan: (driveRoot: string) => void;
+  onContextMenuTreeNode?: (e: React.MouseEvent, node: DiskTreeNodeDto) => void;
 }
 
 interface FlatTreeRow {
@@ -43,6 +44,7 @@ export const DiskTreeView: React.FC<DiskTreeViewProps> = ({
   onSelectTarget,
   onJumpToApp,
   onToggleDriveAndScan,
+  onContextMenuTreeNode,
 }) => {
   const [selectedVolIdx, setSelectedVolIdx] = useState(0);
   const [rootNode, setRootNode] = useState<DiskTreeNodeDto | null>(null);
@@ -300,6 +302,7 @@ export const DiskTreeView: React.FC<DiskTreeViewProps> = ({
                     nodeId: hit.nodeId,
                   })
                 }
+                onContextMenu={(e) => onContextMenuTreeNode?.(e, hit)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
@@ -357,6 +360,7 @@ export const DiskTreeView: React.FC<DiskTreeViewProps> = ({
                     nodeId: node.nodeId,
                   })
                 }
+                onContextMenu={(e) => onContextMenuTreeNode?.(e, node)}
                 onDoubleClick={() => toggleExpand(node)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {

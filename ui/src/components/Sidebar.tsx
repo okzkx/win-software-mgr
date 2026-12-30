@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type {
   ActiveViewId,
+  FolderBucketDto,
   FunctionCategory,
   NonAppCategory,
   OverviewDto,
@@ -28,6 +29,7 @@ interface SidebarProps {
   onJumpFolder: (folderKey: string | null) => void;
   onJumpFunction: (cat: FunctionCategory | null) => void;
   onJumpNonApp: (cat: NonAppCategory | null) => void;
+  onContextMenuFolderBucket?: (e: React.MouseEvent, bucket: FolderBucketDto) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -43,6 +45,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onJumpFolder,
   onJumpFunction,
   onJumpNonApp,
+  onContextMenuFolderBucket,
 }) => {
   const [showAllFolders, setShowAllFolders] = useState(false);
 
@@ -168,6 +171,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 className={`wa-nav-item ${isActive ? 'is-active' : ''}`}
                 onClick={() => onJumpFolder(bucket.folderKey)}
+                onContextMenu={(e) => onContextMenuFolderBucket?.(e, bucket)}
                 title={`${bucket.folderPath}（${bucket.appCount} 应用 / ${bucket.residueCount} 残留 · ${formatBytes(bucket.totalBytes)}）`}
               >
                 <span className="wa-nav-item-label">
