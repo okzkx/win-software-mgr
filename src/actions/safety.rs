@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
+use crate::catalog::KNOWN_CREDENTIAL_DOT_DIRS;
 use crate::format::normalize_path_key;
 use crate::model::ScanReport;
 
@@ -54,6 +55,8 @@ pub struct PathSafetyGuard {
     protected_app_dirs: Vec<String>,
     /// WinAtlas 自身数据与缓存目录（规范化小写键）
     winatlas_data_dirs: Vec<String>,
+    /// 用户主目录下核心密钥与身份凭证目录（如 ~/.ssh、~/.gnupg、~/.aws，禁止自身及内部任何路径被清理/搬动）
+    protected_credential_dirs: Vec<String>,
     /// 受保护的用户主目录及其顶层容器本体（仅禁止移动/删除该文件夹本身，允许操作其内部具体子项）
     protected_exact_roots: HashSet<String>,
     /// 受保护的系统级根目录（禁止操作其本身及任意后代）
@@ -77,6 +80,7 @@ impl PathSafetyGuard {
         }
         if let Some(local_app_data) = dirs::data_local_dir() {
             guard.add_winatlas_data_dir(&local_app_data.join("WinAtlas"));
+            guard.add_winatlas_data_dir(&local_app_data.join("com.okzkx.win-software-mgr"));
         }
 
         if let Some(rep) = report {
@@ -112,12 +116,20 @@ impl PathSafetyGuard {
                     "music",
                     "appdata",
                     r"appdata\local",
+                    r"appdata\local\virtualstore",
+                    r"appdata\local\.identityservice",
                     r"appdata\roaming",
                     r"appdata\locallow",
+                    ".config",
                 ] {
                     guard
                         .protected_exact_roots
                         .insert(format!(r"{home_key}\{sub}"));
+                }
+                for cred in KNOWN_CREDENTIAL_DOT_DIRS {
+                    guard
+                        .protected_credential_dirs
+                        .push(format!(r"{home_key}\{cred}"));
                 }
             }
         }
@@ -209,6 +221,19 @@ impl PathSafetyGuard {
                 code: "USER_ROOT_PROTECTED",
                 reason: format!("严禁移动或清理用户主目录或系统个人顶层目录本体：{trimmed}"),
             };
+        }
+
+        // 2B. 用户密钥与身份凭证目录硬拦截（~/.ssh、~/.gnupg、~/.aws、~/.kube 等）
+        for cred_dir in &self.protected_credential_dirs {
+            if key == *cred_dir
+                || is_descendant_of(&key, cred_dir)
+                || (is_source && is_descendant_of(cred_dir, &key))
+            {
+                return PathSafetyVerdict::Blocked {
+                    code: "CREDENTIAL_DIR_PROTECTED",
+                    reason: format!("严禁移动或清理包含 SSH/GPG/云凭证的个人密钥目录：{trimmed}"),
+                };
+            }
         }
 
         // 3. WinAtlas 自身清册与缓存目录硬拦截
@@ -474,6 +499,34 @@ mod tests {
         // 普通沙箱目录内文件应放行
         let safe_file = tmp.path().join("SandboxDownloads").join("old_setup.exe");
         assert!(guard.check_source_path(&safe_file.to_string_lossy()).is_allowed());
+
+        // 用户密钥点目录与 .config 顶层容器硬拦截
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(
+                guard
+                    .check_source_path(&home.join(".ssh").to_string_lossy())
+                    .block_code(),
+                Some("CREDENTIAL_DIR_PROTECTED")
+            );
+            assert_eq!(
+                guard
+                    .check_source_path(&home.join(".ssh").join("id_rsa").to_string_lossy())
+                    .block_code(),
+                Some("CREDENTIAL_DIR_PROTECTED")
+            );
+            assert_eq!(
+                guard
+                    .check_source_path(&home.join(".gnupg").to_string_lossy())
+                    .block_code(),
+                Some("CREDENTIAL_DIR_PROTECTED")
+            );
+            assert_eq!(
+                guard
+                    .check_source_path(&home.join(".config").to_string_lossy())
+                    .block_code(),
+                Some("USER_ROOT_PROTECTED")
+            );
+        }
     }
 
     #[cfg(target_os = "windows")]

@@ -3,11 +3,14 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::KNOWN_APP_DATA_ALIASES;
+use crate::catalog::{
+    KNOWN_APP_DATA_ALIASES, KNOWN_CREDENTIAL_DOT_DIRS, KNOWN_MICROSOFT_SUBSYSTEM_DIRS,
+    KNOWN_SYSTEM_DIR_NAMES, KNOWN_TEMP_AND_CACHE_DIR_NAMES, KNOWN_USER_CONFIG_DOT_DIRS,
+};
 use crate::classifier::boundary::{
     DirectoryBoundaryKind, TreeBoundaryMap, analyze_tree_boundaries, is_regenerable_cache_dir_name,
 };
@@ -792,7 +795,7 @@ pub fn converge_volume_tree(
             && is_app_data_or_config_path(norm)
         {
             let name_low = tree.node_name(node_id).to_ascii_lowercase();
-            if let Some(app_idx) = match_known_alias_or_token(&name_low, apps) {
+            if let Some(app_idx) = match_known_alias_or_token(norm, &name_low, apps) {
                 let app = &apps[app_idx];
                 node_decisions[idx] = pool.intern(AttributionDecision::Attributed {
                     app_id: app.id.clone(),
@@ -937,12 +940,48 @@ pub fn converge_volume_tree(
                 .as_deref()
                 .is_some_and(is_app_data_or_config_path)
             {
-                node_decisions[idx] = pool.intern(AttributionDecision::NonApp {
-                    category: NonAppCategory::OrphanedAppResidue,
-                    confidence: 80,
-                    reason: "位于应用数据目录但未匹配到当前已安装软件".to_string(),
-                    associated_app: None,
-                });
+                let name_low = tree.node_name(node_id).to_ascii_lowercase();
+                let trimmed_dot = name_low.trim_start_matches('.');
+                let norm_str = norm_path_opt.as_deref().unwrap_or("");
+                let is_ms_subsystem = norm_str.contains(r"\programdata\microsoft\")
+                    || ((norm_str.contains(r"\appdata\local\microsoft\")
+                        || norm_str.contains(r"\appdata\roaming\microsoft\"))
+                        && (KNOWN_MICROSOFT_SUBSYSTEM_DIRS.contains(&name_low.as_str())
+                            || name_low.starts_with("clr_v")
+                            || name_low.starts_with("pad.console.host.exe_strongname_")));
+                if KNOWN_SYSTEM_DIR_NAMES.contains(&name_low.as_str()) || is_ms_subsystem {
+                    node_decisions[idx] = pool.intern(AttributionDecision::NonApp {
+                        category: NonAppCategory::SystemAndRuntimes,
+                        confidence: 92,
+                        reason: "系统组件、共享运行时或受保护自身数据目录（不可当作孤立残留清理）".to_string(),
+                        associated_app: None,
+                    });
+                } else if KNOWN_CREDENTIAL_DOT_DIRS.contains(&name_low.as_str())
+                    || KNOWN_USER_CONFIG_DOT_DIRS.contains(&name_low.as_str())
+                {
+                    node_decisions[idx] = pool.intern(AttributionDecision::NonApp {
+                        category: NonAppCategory::ScriptsAndConfigs,
+                        confidence: 95,
+                        reason: "个人密钥、凭证或跨工具配置目录（严禁当作孤立残留清理）".to_string(),
+                        associated_app: None,
+                    });
+                } else if KNOWN_TEMP_AND_CACHE_DIR_NAMES.contains(&name_low.as_str())
+                    || KNOWN_TEMP_AND_CACHE_DIR_NAMES.contains(&trimmed_dot)
+                {
+                    node_decisions[idx] = pool.intern(AttributionDecision::NonApp {
+                        category: NonAppCategory::TempAndCache,
+                        confidence: 88,
+                        reason: "系统或软件临时缓存/缩略图目录".to_string(),
+                        associated_app: None,
+                    });
+                } else {
+                    node_decisions[idx] = pool.intern(AttributionDecision::NonApp {
+                        category: NonAppCategory::OrphanedAppResidue,
+                        confidence: 80,
+                        reason: "位于应用数据目录但未匹配到当前已安装软件".to_string(),
+                        associated_app: None,
+                    });
+                }
             } else if parent_dec != unassigned {
                 node_decisions[idx] = parent_dec;
             } else {
@@ -1138,25 +1177,48 @@ fn is_windows_system_core_dir(norm: &str) -> bool {
         || rest.starts_with(r"efi\")
 }
 
-fn match_known_alias_or_token(dir_name_low: &str, apps: &[AppRecord]) -> Option<usize> {
-    if dir_name_low.len() < 3 {
+fn match_known_alias_or_token(
+    norm_path: &str,
+    dir_name_low: &str,
+    apps: &[AppRecord],
+) -> Option<usize> {
+    if dir_name_low.len() < 2 {
         return None;
     }
+    let parent_child_low = Path::new(norm_path)
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|p| format!("{}\\{}", p.to_string_lossy().to_ascii_lowercase(), dir_name_low));
+
     for (alias, keywords, _) in KNOWN_APP_DATA_ALIASES {
-        if dir_name_low == *alias
+        let matched = if alias.contains('\\') {
+            parent_child_low.as_deref() == Some(*alias)
+        } else {
+            dir_name_low == *alias
+        };
+        if matched
             && let Some(idx) = apps.iter().position(|app| {
-                keywords
-                    .iter()
-                    .any(|kw| contains_ascii_word_boundary(&app.name, kw))
+                let pub_str = app.publisher.as_deref().unwrap_or("");
+                keywords.iter().any(|kw| {
+                    contains_ascii_word_boundary(&app.name, kw)
+                        || contains_ascii_word_boundary(pub_str, kw)
+                })
             })
         {
             return Some(idx);
         }
     }
+    let trimmed_low = dir_name_low.trim_start_matches('.');
+    if trimmed_low.len() < 3 {
+        return None;
+    }
     apps.iter().position(|app| {
-        app.identity_tokens
-            .iter()
-            .any(|tok| tok.len() >= 4 && tok == dir_name_low)
+        app.identity_tokens.iter().any(|tok| {
+            (tok.len() >= 3 && tok == trimmed_low)
+                || (tok.len() >= 4
+                    && trimmed_low.contains('.')
+                    && trimmed_low.ends_with(&format!(".{tok}")))
+        })
     })
 }
 

@@ -909,6 +909,47 @@ fn promote_portable_and_git_apps(file_units: &[FileUnit], apps: &mut Vec<AppReco
             git_info: unit.git_info.clone(),
         };
         populate_identity_tokens(&mut app);
+        // 若 Program Files 下的便携目录是工具套件（如 ReverseTools 内含 Ghidra/Dependencies/ILSpy/x64dbg），
+        // 补充收录一级子工具目录令牌，使对应的 AppData\<tool> 缓存能准确归属到该套件而非误判孤立残留
+        if unit.root_kind == ScanRootKind::ProgramFiles
+            && let Ok(rd) = std::fs::read_dir(&unit.path)
+        {
+            for sub in rd.flatten().take(48) {
+                let sub_path = sub.path();
+                if !sub_path.is_dir() {
+                    continue;
+                }
+                let sub_name = sub.file_name().to_string_lossy().to_ascii_lowercase();
+                if sub_name.starts_with('.')
+                    || sub_name.len() < 4
+                    || matches!(
+                        sub_name.as_str(),
+                        "bin"
+                            | "bin64"
+                            | "lib"
+                            | "libs"
+                            | "docs"
+                            | "doc"
+                            | "data"
+                            | "locales"
+                            | "locale"
+                            | "resources"
+                            | "assets"
+                            | "plugins"
+                            | "scripts"
+                            | "config"
+                            | "logs"
+                            | "temp"
+                            | "cache"
+                    )
+                {
+                    continue;
+                }
+                if !is_generic_stopword(&sub_name) && !app.identity_tokens.contains(&sub_name) {
+                    app.identity_tokens.push(sub_name);
+                }
+            }
+        }
         existing_ids.insert(id);
         existing_install_keys.insert(unit_key);
         apps.push(app);
@@ -1040,6 +1081,84 @@ pub fn populate_identity_tokens(app: &mut AppRecord) {
     {
         push_unique(stem.to_string_lossy().to_ascii_lowercase());
     }
+
+    // 为包管理器工具集（~/.local/bin、~/.cargo/bin、npm/node_modules、uv/tools）收录已安装的命令与包名令牌，
+    // 使对应 CLI 的数据目录（如 AppData\Local\rtk、~/.metabot、AppData\Local\tauri）能准确归属而非误判孤立残留
+    if app.install_source == InstallSource::PackageManager
+        && let Some(loc) = &app.install_location
+        && let Ok(rd) = std::fs::read_dir(loc)
+    {
+        for entry in rd.flatten().take(256) {
+            let p = entry.path();
+            if p.is_file() {
+                let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
+                    continue;
+                };
+                if !ext.eq_ignore_ascii_case("exe")
+                    && !ext.eq_ignore_ascii_case("bat")
+                    && !ext.eq_ignore_ascii_case("cmd")
+                {
+                    continue;
+                }
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    let low = stem.to_ascii_lowercase();
+                    if low.len() >= 3 {
+                        push_unique(low.clone());
+                    }
+                    if let Some(sub) = low.strip_prefix("cargo-")
+                        && sub.len() >= 3
+                    {
+                        push_unique(sub.to_string());
+                    }
+                }
+            } else if p.is_dir() {
+                let dname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if !dname.starts_with('.') && !dname.starts_with('@') && dname.len() >= 3 {
+                    push_unique(dname);
+                }
+            }
+        }
+    }
+
+    // 若本机已安装 app-platform 且存在其受管应用清单 registry.json，收录受管本地工作台应用标识（如 render-cat、agent-mgr）
+    if slugify_id(&app.name) == "app-platform"
+        && let Some(local_dir) = dirs::data_local_dir()
+    {
+        let reg_path = local_dir.join("app-platform").join("registry.json");
+        if let Ok(raw) = std::fs::read_to_string(reg_path)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+            && let Some(list) = val.get("apps").and_then(|v| v.as_array())
+        {
+            if let Some(pub_str) = &app.publisher {
+                let pub_low = pub_str.trim().to_ascii_lowercase();
+                if pub_low.len() >= 3 {
+                    push_unique(pub_low);
+                }
+            }
+            for item in list {
+                if let Some(root) = item.get("rootPath").and_then(|v| v.as_str())
+                    && let Some(folder) = Path::new(root).file_name().and_then(|n| n.to_str())
+                {
+                    let low = folder.to_ascii_lowercase();
+                    if low.len() >= 3 {
+                        push_unique(low.clone());
+                        push_unique(format!("{low}-mcp"));
+                    }
+                }
+                if let Some(srv) = item
+                    .get("mcp")
+                    .and_then(|m| m.get("serverName"))
+                    .and_then(|v| v.as_str())
+                {
+                    let low = srv.trim().to_ascii_lowercase();
+                    if low.len() >= 3 {
+                        push_unique(low);
+                    }
+                }
+            }
+        }
+    }
+
     app.identity_tokens = tokens;
 }
 

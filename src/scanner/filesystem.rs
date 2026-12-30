@@ -525,6 +525,9 @@ fn inspect_single_unit(
             ext.as_str(),
             "tmp" | "temp" | "log" | "dmp" | "crdownload" | "part" | "bak"
         );
+        let lower_file = name.to_ascii_lowercase();
+        let has_save_data_signals = size_bytes > 0 && is_save_file_signal(&lower_file, &ext, false);
+        let has_credential_signals = is_credential_file_signal(&lower_file, &ext);
 
         return Some(FileUnit {
             id,
@@ -545,6 +548,9 @@ fn inspect_single_unit(
             pe_company_name: pe.as_ref().and_then(|p| p.company_name.clone()),
             has_executable,
             has_cache_or_log_signals,
+            has_save_data_signals,
+            has_credential_signals,
+            has_access_denied: false,
             ownership: FileOwnership::NonApp {
                 category: NonAppCategory::Uncategorized,
                 confidence: 0,
@@ -598,6 +604,9 @@ fn inspect_single_unit(
         pe_company_name: pe.as_ref().and_then(|p| p.company_name.clone()),
         has_executable: stats.has_executable,
         has_cache_or_log_signals: stats.has_cache_or_log_signals,
+        has_save_data_signals: stats.has_save_data_signals,
+        has_credential_signals: stats.has_credential_signals,
+        has_access_denied: stats.has_access_denied,
         ownership: FileOwnership::NonApp {
             category: NonAppCategory::Uncategorized,
             confidence: 0,
@@ -616,6 +625,103 @@ struct DirWalkStats {
     top_files: Vec<FileSample>,
     has_executable: bool,
     has_cache_or_log_signals: bool,
+    has_save_data_signals: bool,
+    has_credential_signals: bool,
+    has_access_denied: bool,
+}
+
+fn is_save_dir_name(name_lower: &str) -> bool {
+    if matches!(
+        name_lower,
+        "saves"
+            | "savegames"
+            | "savedata"
+            | "save"
+            | "saved games"
+            | "save_data"
+            | "steamsaves"
+            | "savesdir"
+            | "savefiles"
+            | "gamesaves"
+            | "yourdata"
+    ) || name_lower.ends_with(" saves")
+    {
+        return true;
+    }
+    name_lower.starts_with("save")
+        && name_lower != "saved"
+        && !name_lower.contains("log")
+        && !name_lower.contains("cache")
+        && !name_lower.contains("temp")
+}
+
+fn is_save_file_signal(fname_lower: &str, ext: &str, in_save_dir: bool) -> bool {
+    if matches!(
+        ext,
+        "sav" | "save" | "sl2" | "rws" | "es3" | "ccgs" | "csav" | "mcworld" | "owsett" | "deux"
+            | "bac"
+    ) {
+        return true;
+    }
+    let is_excluded_non_save_ext = matches!(
+        ext,
+        "log"
+            | "txt"
+            | "tmp"
+            | "temp"
+            | "cache"
+            | "ushaderprecache"
+            | "upipelinecache"
+            | "pma"
+            | "vdf"
+            | "config"
+            | "ini"
+            | "old"
+            | "bak"
+            | "dmp"
+            | "mdmp"
+    );
+    if !is_excluded_non_save_ext
+        && (fname_lower == "persistent"
+            || fname_lower == "records.json"
+            || fname_lower.starts_with("savedata")
+            || fname_lower.starts_with("gamesave")
+            || matches!(
+                fname_lower,
+                "save.json" | "save.dat" | "save.bin" | "save.xml" | "saveauto" | "user1.dat"
+            )
+            || fname_lower.contains("_save_")
+            || fname_lower.contains("save_slot")
+            || fname_lower.starts_with("slot_")
+            || (fname_lower.starts_with("save")
+                && fname_lower.len() > 4
+                && fname_lower[4..].bytes().all(|b| b.is_ascii_digit())))
+    {
+        return true;
+    }
+    if in_save_dir {
+        // 存档目录内非日志/非缓存/非纯配置的有效数据文件（跳过 Helldivers2\saves\user_settings.config 或 steam_autocloud.vdf 等纯设置文件）
+        return !is_excluded_non_save_ext;
+    }
+    false
+}
+
+fn is_credential_file_signal(fname_lower: &str, ext: &str) -> bool {
+    matches!(
+        fname_lower,
+        "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+            | "known_hosts"
+            | "adbkey"
+            | "adbkey.pub"
+            | "trustdb.gpg"
+            | "pubring.db"
+            | "pubring.kbx"
+            | "debug.keystore"
+    ) || fname_lower.contains("credential")
+        || matches!(ext, "keystore" | "jceks" | "gpg" | "pem" | "p12" | "pfx")
 }
 
 fn walk_directory_stats(
@@ -634,14 +740,26 @@ fn walk_directory_stats(
         top_files: Vec::with_capacity(10),
         has_executable: false,
         has_cache_or_log_signals: false,
+        has_save_data_signals: false,
+        has_credential_signals: false,
+        has_access_denied: false,
     };
 
-    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    let root_in_save = root
+        .file_name()
+        .is_some_and(|n| is_save_dir_name(&n.to_string_lossy().to_ascii_lowercase()));
+    let mut stack: Vec<(PathBuf, usize, bool)> = vec![(root.to_path_buf(), 0, root_in_save)];
     let mut visited_files = 0usize;
 
-    while let Some((dir, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+    while let Some((dir, depth, in_save_dir)) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(err) => {
+                if err.kind() == std::io::ErrorKind::PermissionDenied {
+                    stats.has_access_denied = true;
+                }
+                continue;
+            }
         };
         for entry in entries.flatten() {
             if visited_files >= max_files {
@@ -671,7 +789,8 @@ fn walk_directory_stats(
                     stats.has_cache_or_log_signals = true;
                 }
                 if depth < max_depth {
-                    stack.push((child_path, depth + 1));
+                    let child_in_save = in_save_dir || is_save_dir_name(&fname_lower);
+                    stack.push((child_path, depth + 1, child_in_save));
                 }
             } else {
                 visited_files += 1;
@@ -708,6 +827,15 @@ fn walk_directory_stats(
                 }
                 if matches!(ext, "log" | "dmp" | "ldb" | "tmp" | "cache") {
                     stats.has_cache_or_log_signals = true;
+                }
+                if !stats.has_save_data_signals
+                    && file_len > 0
+                    && is_save_file_signal(&fname_lower, ext, in_save_dir)
+                {
+                    stats.has_save_data_signals = true;
+                }
+                if !stats.has_credential_signals && is_credential_file_signal(&fname_lower, ext) {
+                    stats.has_credential_signals = true;
                 }
 
                 // 维护体积前 8 的代表性文件（仅在入榜时分配路径字符串）

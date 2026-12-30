@@ -474,6 +474,15 @@ pub struct FileUnit {
     pub pe_company_name: Option<String>,
     pub has_executable: bool,
     pub has_cache_or_log_signals: bool,
+    /// 目录内是否检测到游戏/应用本地存档文件（如 .sav/.sl2/.rws 或 Saves/SaveGames 下有效数据）
+    #[serde(default)]
+    pub has_save_data_signals: bool,
+    /// 目录内是否检测到本地密钥或账号凭证文件（如 id_rsa/adbkey/.credentials*/.keystore/.gpg）
+    #[serde(default)]
+    pub has_credential_signals: bool,
+    /// 扫描该目录时是否遇到操作系统权限拒绝（PermissionDenied），防止把受保护系统目录误判为 0 B 孤立残留
+    #[serde(default)]
+    pub has_access_denied: bool,
     pub ownership: FileOwnership,
 }
 
@@ -582,7 +591,7 @@ impl Default for ScanScopeConfig {
             scan_user_dot_dirs: true,
             custom_directories: Vec::new(),
             max_walk_depth: 10,
-            max_files_per_unit: 25_000,
+            max_files_per_unit: 80_000,
             full_scan_drives: Vec::new(),
             excluded_paths: Vec::new(),
             enable_index_cache: true,

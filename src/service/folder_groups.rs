@@ -598,6 +598,9 @@ mod tests {
             pe_company_name: None,
             has_executable: false,
             has_cache_or_log_signals: true,
+            has_save_data_signals: false,
+            has_credential_signals: false,
+            has_access_denied: false,
             ownership: FileOwnership::NonApp {
                 category: NonAppCategory::OrphanedAppResidue,
                 confidence: 85,

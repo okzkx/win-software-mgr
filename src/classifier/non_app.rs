@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use crate::catalog::{KNOWN_SYSTEM_DIR_NAMES, KNOWN_TEMP_AND_CACHE_DIR_NAMES};
+use crate::catalog::{
+    KNOWN_CREDENTIAL_DOT_DIRS, KNOWN_MICROSOFT_SUBSYSTEM_DIRS, KNOWN_SYSTEM_DIR_NAMES,
+    KNOWN_TEMP_AND_CACHE_DIR_NAMES, KNOWN_USER_CONFIG_DOT_DIRS,
+};
 use crate::format::normalize_path_key;
 use crate::model::{FileOwnership, FileUnit, NonAppCategory, ScanRootKind, UserRules};
 use crate::scanner::anchors::FileAssociationInfo;
@@ -164,8 +167,10 @@ fn classify_non_app_core(unit: &FileUnit, rules: &UserRules) -> FileOwnership {
         return non_app_result(NonAppCategory::SourceAndGitRepos, 98, detail);
     }
 
-    // 4. 明确的临时文件、崩溃转储与着色器缓存
+    // 4. 明确的临时文件、崩溃转储与着色器缓存（同步识别带前导点的缓存目录，如 ~/.thumbnails）
+    let trimmed_dot_name = lower_name.trim_start_matches('.');
     if KNOWN_TEMP_AND_CACHE_DIR_NAMES.contains(&lower_name.as_str())
+        || KNOWN_TEMP_AND_CACHE_DIR_NAMES.contains(&trimmed_dot_name)
         || lower_name.contains("cache")
         || lower_name.contains("crashdump")
         || lower_name.contains("shadercache")
@@ -189,7 +194,21 @@ fn classify_non_app_core(unit: &FileUnit, rules: &UserRules) -> FileOwnership {
         );
     }
 
-    // 5. Windows 系统组件与底层运行库
+    // 5. Windows 系统组件、受权限保护的系统服务目录与底层运行库
+    if unit.is_dir
+        && unit.has_access_denied
+        && unit.file_count == 0
+        && (unit.root_kind.is_app_data_root() || unit.root_kind.is_install_root())
+    {
+        return non_app_result(
+            NonAppCategory::SystemAndRuntimes,
+            95,
+            format!(
+                "位于 {} 的受系统权限保护目录（无权限枚举内部文件），禁止当作孤立残留清理",
+                unit.root_label
+            ),
+        );
+    }
     if is_known_system_unit(unit, &lower_name) {
         return non_app_result(
             NonAppCategory::SystemAndRuntimes,
@@ -239,6 +258,41 @@ fn classify_non_app_core(unit: &FileUnit, rules: &UserRules) -> FileOwnership {
             NonAppCategory::Archives,
             94,
             "分卷压缩归档文件（建议成套核对后处理）".to_string(),
+        );
+    }
+
+    // 6C. 用户主目录下的密钥、凭证与标准跨工具配置点目录（如 ~/.ssh、~/.gnupg、~/.config、~/.dsh）严禁判为孤立残留
+    if unit.is_dir && unit.root_kind == ScanRootKind::UserDotDir {
+        if KNOWN_CREDENTIAL_DOT_DIRS.contains(&lower_name.as_str()) {
+            return non_app_result(
+                NonAppCategory::ScriptsAndConfigs,
+                98,
+                format!("个人核心密钥与身份凭证目录 “{}”（严禁当作孤立残留清理）", unit.name),
+            );
+        }
+        if KNOWN_USER_CONFIG_DOT_DIRS.contains(&lower_name.as_str()) || unit.has_credential_signals
+        {
+            return non_app_result(
+                NonAppCategory::ScriptsAndConfigs,
+                94,
+                if unit.has_credential_signals {
+                    format!("用户点目录 “{}” 包含本地密钥或账号凭证，默认受保护不视为残留", unit.name)
+                } else {
+                    format!("标准跨工具配置目录 “{}”，不视为孤立软件残留", unit.name)
+                },
+            );
+        }
+    }
+
+    // 6D. 位于 AppData / Steam 库等位置但内部包含游戏或应用本地存档文件的目录 → 优先归为「游戏数据与存档」（高风险保护），防止误删本地存档
+    if unit.is_dir && unit.has_save_data_signals {
+        return non_app_result(
+            NonAppCategory::GameDataAndSaves,
+            88,
+            format!(
+                "位于 {} 但目录内检测到游戏/应用本地存档文件，默认受保护（请确认云存档或留档后再决定是否清理）",
+                unit.root_label
+            ),
         );
     }
 
@@ -422,12 +476,40 @@ fn is_known_system_unit(unit: &FileUnit, lower_name: &str) -> bool {
     }
     let path_lower = unit.path.to_ascii_lowercase();
     if path_lower.contains(r"\microsoft\windows\")
+        || path_lower.contains(r"\programdata\microsoft\")
         || path_lower.contains(r"\windows defender")
         || path_lower.contains(r"\common files\microsoft")
         || path_lower.contains(r"\common files\system")
+        || path_lower.contains(r"\common files\designer")
         || lower_name.starts_with("microsoft.")
         || lower_name.starts_with("windows.")
         || lower_name.starts_with("clipsvc")
+        || lower_name.starts_with("clr_v")
+        || lower_name.starts_with("pad.console.host.exe_strongname_")
+    {
+        return true;
+    }
+    // AppData\Local\Microsoft\* 与 AppData\Roaming\Microsoft\* 下的 Windows / Microsoft 内置子系统目录
+    if (path_lower.contains(r"\appdata\local\microsoft\")
+        || path_lower.contains(r"\appdata\roaming\microsoft\"))
+        && KNOWN_MICROSOFT_SUBSYSTEM_DIRS.contains(&lower_name)
+    {
+        return true;
+    }
+    // Windows ClickOnce 部署容器 AppData\Local\Apps
+    if unit.is_dir && unit.root_kind == ScanRootKind::AppDataLocal && lower_name == "apps" {
+        return true;
+    }
+    // Program Files 下纯硬件外设驱动 / 主板灯效 HAL 插件目录（不含 .exe，包含 Aac_* HAL、Force Feedback 或 ENE RGB 驱动目录）
+    if unit.is_dir
+        && unit.root_kind == ScanRootKind::ProgramFiles
+        && !unit.has_executable
+        && (lower_name.contains("force feedback")
+            || lower_name == "ene"
+            || unit.top_files.iter().any(|f| {
+                let rel = f.relative_path.to_ascii_lowercase();
+                rel.contains("aac_") || rel.contains("aachal_") || rel.contains("forcefeedback")
+            }))
     {
         return true;
     }
@@ -460,4 +542,184 @@ fn is_game_data_unit(unit: &FileUnit, lower_name: &str) -> bool {
     unit.dominant_extension
         .as_deref()
         .is_some_and(|e| GAME_EXTENSIONS.contains(&e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::FileSample;
+
+    fn make_dir_unit(path: &str, name: &str, root_kind: ScanRootKind) -> FileUnit {
+        FileUnit {
+            id: normalize_path_key(path),
+            name: name.to_string(),
+            path: path.to_string(),
+            is_dir: true,
+            root_kind,
+            root_label: root_kind.label().to_string(),
+            size_bytes: 10 * 1024 * 1024,
+            file_count: 10,
+            dir_count: 2,
+            modified_timestamp: Some(1_760_000_000),
+            dominant_extension: None,
+            extension_counts: Vec::new(),
+            top_files: Vec::new(),
+            git_info: None,
+            pe_product_name: None,
+            pe_company_name: None,
+            has_executable: false,
+            has_cache_or_log_signals: false,
+            has_save_data_signals: false,
+            has_credential_signals: false,
+            has_access_denied: false,
+            ownership: FileOwnership::NonApp {
+                category: NonAppCategory::Uncategorized,
+                confidence: 0,
+                reason: String::new(),
+                associated_app: None,
+            },
+        }
+    }
+
+    #[test]
+    fn credential_and_config_dot_dirs_are_never_orphaned_residue() {
+        let rules = UserRules::default();
+        for (name, has_cred) in [(".ssh", true), (".gnupg", true), (".config", false), (".dsh", true)] {
+            let mut u = make_dir_unit(&format!(r"C:\Users\demo\{name}"), name, ScanRootKind::UserDotDir);
+            u.has_credential_signals = has_cred;
+            let own = classify_non_app_unit(&u, &rules);
+            assert!(
+                matches!(
+                    own,
+                    FileOwnership::NonApp {
+                        category: NonAppCategory::ScriptsAndConfigs,
+                        ..
+                    }
+                ),
+                "{name} 不应误判为孤立残留，实际={own:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn appdata_dirs_with_saves_are_protected_as_game_data_not_orphan() {
+        let rules = UserRules::default();
+        let mut saves_dir = make_dir_unit(
+            r"C:\Users\demo\AppData\Local\MapleValley",
+            "MapleValley",
+            ScanRootKind::AppDataLocal,
+        );
+        saves_dir.has_save_data_signals = true;
+        let own = classify_non_app_unit(&saves_dir, &rules);
+        assert!(matches!(
+            own,
+            FileOwnership::NonApp {
+                category: NonAppCategory::GameDataAndSaves,
+                ..
+            }
+        ));
+
+        // 而不含存档的纯着色器缓存残留仍正常判为孤立软件残留
+        let mut shader_dir = make_dir_unit(
+            r"C:\Users\demo\AppData\Local\Borderlands 3",
+            "Borderlands 3",
+            ScanRootKind::AppDataLocal,
+        );
+        shader_dir.has_cache_or_log_signals = true;
+        let own_shader = classify_non_app_unit(&shader_dir, &rules);
+        assert!(matches!(
+            own_shader,
+            FileOwnership::NonApp {
+                category: NonAppCategory::OrphanedAppResidue,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn winatlas_self_and_hardware_hal_dirs_classify_as_system_not_orphan() {
+        let rules = UserRules::default();
+        let winatlas = make_dir_unit(
+            r"C:\Users\demo\AppData\Local\WinAtlas",
+            "WinAtlas",
+            ScanRootKind::AppDataLocal,
+        );
+        assert!(matches!(
+            classify_non_app_unit(&winatlas, &rules),
+            FileOwnership::NonApp {
+                category: NonAppCategory::SystemAndRuntimes,
+                ..
+            }
+        ));
+
+        let mut hal = make_dir_unit(r"C:\Program Files\ENE", "ENE", ScanRootKind::ProgramFiles);
+        hal.top_files.push(FileSample {
+            relative_path: r"Aac_ENE_EHD_M2_HAL\MKlibrary_Beagle_x64.dll".to_string(),
+            size_bytes: 1_000_000,
+            extension: "dll".to_string(),
+        });
+        assert!(matches!(
+            classify_non_app_unit(&hal, &rules),
+            FileOwnership::NonApp {
+                category: NonAppCategory::SystemAndRuntimes,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn access_denied_microsoft_subsystems_and_dot_thumbnails_are_not_orphan() {
+        let rules = UserRules::default();
+
+        let mut denied = make_dir_unit(r"C:\ProgramData\Whesvc", "Whesvc", ScanRootKind::ProgramData);
+        denied.file_count = 0;
+        denied.size_bytes = 0;
+        denied.has_access_denied = true;
+        assert!(matches!(
+            classify_non_app_unit(&denied, &rules),
+            FileOwnership::NonApp {
+                category: NonAppCategory::SystemAndRuntimes,
+                ..
+            }
+        ));
+
+        let wlansvc = make_dir_unit(
+            r"C:\ProgramData\Microsoft\Wlansvc",
+            "Wlansvc",
+            ScanRootKind::ProgramData,
+        );
+        assert!(matches!(
+            classify_non_app_unit(&wlansvc, &rules),
+            FileOwnership::NonApp {
+                category: NonAppCategory::SystemAndRuntimes,
+                ..
+            }
+        ));
+
+        let oneauth = make_dir_unit(
+            r"C:\Users\demo\AppData\Local\Microsoft\OneAuth",
+            "OneAuth",
+            ScanRootKind::AppDataLocal,
+        );
+        assert!(matches!(
+            classify_non_app_unit(&oneauth, &rules),
+            FileOwnership::NonApp {
+                category: NonAppCategory::SystemAndRuntimes,
+                ..
+            }
+        ));
+
+        let thumbs = make_dir_unit(
+            r"C:\Users\demo\.thumbnails",
+            ".thumbnails",
+            ScanRootKind::UserDotDir,
+        );
+        assert!(matches!(
+            classify_non_app_unit(&thumbs, &rules),
+            FileOwnership::NonApp {
+                category: NonAppCategory::TempAndCache,
+                ..
+            }
+        ));
+    }
 }

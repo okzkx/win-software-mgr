@@ -188,6 +188,36 @@ fn assess_from_scan_report(path: &str, report: &ScanReport) -> Option<CleanupRis
         })
         .max_by_key(|u| u.path.len())?;
 
+    // 受操作系统权限保护而无法枚举内部文件的目录，严禁允许清理
+    if unit.has_access_denied && unit.file_count == 0 {
+        return Some(CleanupRiskAssessment {
+            path: path.to_string(),
+            risk_level: CleanupRiskLevel::Forbidden,
+            risk_label: CleanupRiskLevel::Forbidden.label().to_string(),
+            code: "ACCESS_DENIED_PROTECTED".to_string(),
+            owner_label: "系统无权限保护区".to_string(),
+            reason: "扫描时被操作系统拒绝访问，属于系统权限保护目录，禁止清理".to_string(),
+            review_hint: "受操作系统保护，不可清理".to_string(),
+            allowed_by_default: false,
+        });
+    }
+
+    // 检测到目录内含本地密钥或账号凭证（如 ~/.dsh/.credentials.yaml、~/.android/adbkey）时强制提升为高风险保护
+    if unit.has_credential_signals {
+        return Some(CleanupRiskAssessment {
+            path: path.to_string(),
+            risk_level: CleanupRiskLevel::HighProtected,
+            risk_label: CleanupRiskLevel::HighProtected.label().to_string(),
+            code: "USER_CREDENTIAL_OR_CONFIG_PROTECTED".to_string(),
+            owner_label: "本地密钥与账号凭证目录".to_string(),
+            reason: "目录内检测到 SSH/ADB 密钥、证书或账号凭证文件，默认高风险保护拦截"
+                .to_string(),
+            review_hint: "请先确认已备份密钥或账号登录态，如确需清理须显式放行高风险路径"
+                .to_string(),
+            allowed_by_default: false,
+        });
+    }
+
     Some(match &unit.ownership {
         FileOwnership::Attributed {
             app_name,
@@ -493,6 +523,9 @@ mod tests {
             pe_company_name: None,
             has_executable: false,
             has_cache_or_log_signals: false,
+            has_save_data_signals: false,
+            has_credential_signals: false,
+            has_access_denied: false,
             ownership: FileOwnership::NonApp {
                 category: NonAppCategory::OrphanedAppResidue,
                 confidence: 85,

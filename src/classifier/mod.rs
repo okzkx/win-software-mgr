@@ -107,6 +107,7 @@ pub fn classify_and_attribute_with_anchors(
             let is_empty_twin_shell = unit.is_dir
                 && unit.size_bytes == 0
                 && unit.file_count == 0
+                && !unit.has_access_denied
                 && matches!(
                     unit.root_kind,
                     ScanRootKind::StartMenu | ScanRootKind::ProgramData | ScanRootKind::AppDataLocal
@@ -116,9 +117,16 @@ pub fn classify_and_attribute_with_anchors(
                     .is_some_and(|names| names.contains(&unit.name.to_ascii_lowercase()));
 
             if is_empty_twin_shell {
-                // 不把 0 B 同名空壳目录混入应用归属列表，消除“两条同名冒险岛online”困惑（F-02）
+                // 不把 0 B 同名空壳目录混入应用归属列表，消除“两条同名冒险岛online”困惑（F-02）；
+                // 同时绝不将其改判为 OrphanedAppResidue，避免把已安装应用或系统组件的空辅助目录误报成待清理残留
+                let lower = unit.name.to_ascii_lowercase();
+                let dedup_category = if crate::catalog::KNOWN_SYSTEM_DIR_NAMES.contains(&lower.as_str()) {
+                    crate::model::NonAppCategory::SystemAndRuntimes
+                } else {
+                    crate::model::NonAppCategory::Uncategorized
+                };
                 unit.ownership = FileOwnership::NonApp {
-                    category: crate::model::NonAppCategory::OrphanedAppResidue,
+                    category: dedup_category,
                     confidence: 70,
                     reason: format!(
                         "位于 {} 的 0 B 空同名辅助目录（已从所属应用归属列表去重）",

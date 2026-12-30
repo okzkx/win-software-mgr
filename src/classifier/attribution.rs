@@ -96,16 +96,23 @@ pub fn attribute_unit_to_app(
         });
     }
 
-    // 阶段 4：AppData / ProgramData / 安装根 / 用户点目录的已知别名映射
+    // 阶段 4：AppData / ProgramData / 安装根 / 用户点目录的已知别名映射（同时支持单目录名与 `厂商\子目录` 尾部片段）
     if unit.root_kind.is_app_data_root()
         || unit.root_kind.is_install_root()
         || unit.root_kind == ScanRootKind::UserDotDir
     {
         let lower_name = unit.name.to_ascii_lowercase();
+        let parent_child_lower = Path::new(&unit.path)
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|p| format!("{}\\{}", p.to_string_lossy().to_ascii_lowercase(), lower_name));
         for (alias_folder, app_keywords, role_hint) in KNOWN_APP_DATA_ALIASES {
-            if lower_name == *alias_folder
-                && let Some(app) = find_app_by_keywords(apps, app_keywords)
-            {
+            let matched = if alias_folder.contains('\\') {
+                parent_child_lower.as_deref() == Some(*alias_folder)
+            } else {
+                lower_name == *alias_folder
+            };
+            if matched && let Some(app) = find_app_by_keywords(apps, app_keywords) {
                 let role = infer_role_for_unit(unit, Some(*role_hint));
                 return Some(FileOwnership::Attributed {
                     app_id: app.id.clone(),
@@ -395,7 +402,8 @@ fn match_by_pe_or_tokens<'a>(
         return None;
     }
 
-    // 精确 slug 匹配或可执行文件名匹配
+    // 精确 slug 匹配、身份令牌精确匹配、反域名后缀匹配（如 com.okzkx.render-cat -> render-cat）或可执行文件名匹配
+    let lower_trimmed = unit.name.trim_start_matches('.').to_ascii_lowercase();
     for app in apps {
         let app_slug = slugify_id(&app.name);
         if unit_slug == app_slug {
@@ -404,6 +412,21 @@ fn match_by_pe_or_tokens<'a>(
                 90,
                 AttributionSource::PublisherOrNameMatch,
                 format!("目录名 “{}” 与应用名称精确匹配", unit.name),
+            ));
+        }
+        if lower_trimmed.len() >= 3
+            && app.identity_tokens.iter().any(|tok| {
+                tok == &lower_trimmed
+                    || (tok.len() >= 4
+                        && lower_trimmed.contains('.')
+                        && lower_trimmed.ends_with(&format!(".{tok}")))
+            })
+        {
+            return Some((
+                app,
+                89,
+                AttributionSource::PublisherOrNameMatch,
+                format!("目录名 “{}” 与 {} 的工具/包标识精确匹配", unit.name, app.name),
             ));
         }
         if let Some(exe) = &app.executable_path
@@ -513,6 +536,160 @@ fn infer_role_for_unit(unit: &FileUnit, alias_hint: Option<&str>) -> Attribution
         }
         ScanRootKind::Downloads | ScanRootKind::Desktop | ScanRootKind::CustomDirectory => {
             AttributionRole::UserData
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{FunctionCategory, InstallSource, NonAppCategory};
+
+    fn make_app(id: &str, name: &str, publisher: Option<&str>) -> AppRecord {
+        AppRecord {
+            id: id.to_string(),
+            name: name.to_string(),
+            version: None,
+            publisher: publisher.map(str::to_string),
+            install_source: InstallSource::RegistrySystem,
+            function_category: FunctionCategory::OtherApps,
+            function_overridden: false,
+            function_reason: String::new(),
+            install_location: None,
+            executable_path: None,
+            icon_path: None,
+            icon_index: 0,
+            uninstall_command: None,
+            install_date: None,
+            estimated_registry_bytes: None,
+            attributed_bytes: 0,
+            attributed_file_count: 0,
+            attributed_unit_ids: Vec::new(),
+            role_bytes: Default::default(),
+            shortcuts: Vec::new(),
+            identity_tokens: Vec::new(),
+            git_info: None,
+        }
+    }
+
+    fn make_unit(path: &str, name: &str, root_kind: ScanRootKind) -> FileUnit {
+        FileUnit {
+            id: normalize_path_key(path),
+            name: name.to_string(),
+            path: path.to_string(),
+            is_dir: true,
+            root_kind,
+            root_label: root_kind.label().to_string(),
+            size_bytes: 1024,
+            file_count: 3,
+            dir_count: 1,
+            modified_timestamp: None,
+            dominant_extension: None,
+            extension_counts: Vec::new(),
+            top_files: Vec::new(),
+            git_info: None,
+            pe_product_name: None,
+            pe_company_name: None,
+            has_executable: false,
+            has_cache_or_log_signals: false,
+            has_save_data_signals: false,
+            has_credential_signals: false,
+            has_access_denied: false,
+            ownership: FileOwnership::NonApp {
+                category: NonAppCategory::Uncategorized,
+                confidence: 0,
+                reason: String::new(),
+                associated_app: None,
+            },
+        }
+    }
+
+    #[test]
+    fn vendor_child_and_short_alias_rules_attribute_known_installed_apps() {
+        let apps = vec![
+            make_app("uu", "UU加速器", Some("NetEase")),
+            make_app("baidu", "百度网盘", Some("Baidu")),
+            make_app("msi", "MSI Center", Some("Micro-Star International")),
+            make_app("office", "Microsoft Office Professional Plus 2013", Some("Microsoft")),
+            make_app("maple", "冒险岛", Some("Shengqu Games")),
+        ];
+        let app_idx: HashMap<String, usize> = apps
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.id.clone(), i))
+            .collect();
+        let shortcuts = HashMap::new();
+        let rules = UserRules::default();
+
+        let cases = [
+            (r"C:\Users\demo\AppData\Roaming\Netease\UU", "UU", ScanRootKind::AppDataRoaming, "uu"),
+            (r"C:\Users\demo\AppData\Roaming\BaiduYunKernel", "BaiduYunKernel", ScanRootKind::AppDataRoaming, "baidu"),
+            (r"C:\ProgramData\MSI", "MSI", ScanRootKind::ProgramData, "msi"),
+            (r"C:\Users\demo\AppData\Roaming\Microsoft\Templates", "Templates", ScanRootKind::AppDataRoaming, "office"),
+            (r"C:\ProgramData\ShengquGames", "ShengquGames", ScanRootKind::ProgramData, "maple"),
+        ];
+
+        for (path, name, root, expected_app_id) in cases {
+            let unit = make_unit(path, name, root);
+            let res = attribute_unit_to_app(&unit, &apps, &app_idx, &shortcuts, &rules);
+            match res {
+                Some(FileOwnership::Attributed { app_id, .. }) => {
+                    assert_eq!(app_id, expected_app_id, "路径 {path} 应归属至 {expected_app_id}");
+                }
+                other => panic!("路径 {path} 应命中已知别名归属至 {expected_app_id}，实际={other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn exact_cli_token_and_reverse_dns_suffix_attribute_to_owning_app() {
+        let mut cli = make_app("local-bin", "用户 CLI 工具集 (~/.local/bin)", Some("LocalBin"));
+        cli.identity_tokens = vec!["rtk".to_string(), "metabot".to_string()];
+
+        let mut plat = make_app("app-platform", "app-platform", Some("okzkx"));
+        plat.identity_tokens = vec![
+            "app".to_string(),
+            "platform".to_string(),
+            "render-cat".to_string(),
+            "agent-mgr".to_string(),
+            "agent-mgr-mcp".to_string(),
+        ];
+
+        let apps = vec![cli, plat];
+        let app_idx: HashMap<String, usize> = apps
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.id.clone(), i))
+            .collect();
+        let shortcuts = HashMap::new();
+        let rules = UserRules::default();
+
+        let cases = [
+            (r"C:\Users\demo\AppData\Local\rtk", "rtk", ScanRootKind::AppDataLocal, "local-bin"),
+            (r"C:\Users\demo\.metabot", ".metabot", ScanRootKind::UserDotDir, "local-bin"),
+            (
+                r"C:\Users\demo\AppData\Local\com.okzkx.render-cat",
+                "com.okzkx.render-cat",
+                ScanRootKind::AppDataLocal,
+                "app-platform",
+            ),
+            (
+                r"C:\Users\demo\AppData\Local\agent-mgr-mcp",
+                "agent-mgr-mcp",
+                ScanRootKind::AppDataLocal,
+                "app-platform",
+            ),
+        ];
+
+        for (path, name, root, expected_app_id) in cases {
+            let unit = make_unit(path, name, root);
+            let res = attribute_unit_to_app(&unit, &apps, &app_idx, &shortcuts, &rules);
+            match res {
+                Some(FileOwnership::Attributed { app_id, .. }) => {
+                    assert_eq!(app_id, expected_app_id, "路径 {path} 应归属至 {expected_app_id}");
+                }
+                other => panic!("路径 {path} 应通过令牌/反域名后缀归属至 {expected_app_id}，实际={other:?}"),
+            }
         }
     }
 }

@@ -265,6 +265,9 @@ mod tests {
             pe_company_name: None,
             has_executable: ext == Some("exe"),
             has_cache_or_log_signals: name.to_ascii_lowercase().contains("cache"),
+            has_save_data_signals: false,
+            has_credential_signals: false,
+            has_access_denied: false,
             ownership: FileOwnership::NonApp {
                 category: NonAppCategory::Uncategorized,
                 confidence: 0,

@@ -263,6 +263,18 @@ pub fn discover_package_manager_apps_in(
         }
     }
 
+    // 6. XDG / 用户自定义 CLI 工具目录: ~/.local/bin（承载 rtk、uv/pipx/cargo-binstall/本地脚本等活跃 CLI 工具）
+    let local_bin = home.join(".local").join("bin");
+    if local_bin.is_dir() && dir_has_non_empty_files(&local_bin) {
+        let exe = find_primary_executable(&local_bin, "");
+        found.push(PackageManagerApp {
+            name: "用户 CLI 工具集 (~/.local/bin)".to_string(),
+            manager: "LocalBin",
+            install_dir: local_bin,
+            executable: exe,
+        });
+    }
+
     found
 }
 
