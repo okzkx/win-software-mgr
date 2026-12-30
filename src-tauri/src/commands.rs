@@ -11,8 +11,9 @@ use win_software_mgr::prefs::{ActiveViewId, AppPreferences};
 use win_software_mgr::service::{
     AppInspectorDto, BootstrapDto, CommitResultDto, DiskTreeChildrenDto, DiskTreeChildrenReq,
     DiskTreeSearchDto, DiskTreeSearchReq, ExportReportDto, FileUnitInspectorDto,
-    GitCatalogStateDto, ListAppsDto, ListAppsReq, ListFileUnitsDto, ListFileUnitsReq,
-    LocatePathDto, MutationRefreshDto, OverviewDto, ScanStatusDto, TreeNodeInspectorDto,
+    GitCatalogStateDto, ListAppFoldersDto, ListAppFoldersReq, ListAppsDto, ListAppsReq,
+    ListFileUnitsDto, ListFileUnitsReq, LocatePathDto, MutationRefreshDto, OverviewDto,
+    ScanStatusDto, TreeNodeInspectorDto,
 };
 
 use crate::AppState;
@@ -73,6 +74,17 @@ pub async fn wa_list_apps(
     tauri::async_runtime::spawn_blocking(move || svc.list_apps(&req))
         .await
         .map_err(|e| format!("查询应用列表失败：{e}"))
+}
+
+#[tauri::command]
+pub async fn wa_list_app_folders(
+    state: State<'_, AppState>,
+    req: ListAppFoldersReq,
+) -> Result<ListAppFoldersDto, String> {
+    let svc = state.service.clone();
+    tauri::async_runtime::spawn_blocking(move || svc.list_app_folders(&req))
+        .await
+        .map_err(|e| format!("按文件夹查询应用与残留失败：{e}"))
 }
 
 #[tauri::command]

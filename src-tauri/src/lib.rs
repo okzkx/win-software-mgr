@@ -162,6 +162,7 @@ pub fn run(opts: DesktopCliOptions) {
             commands::wa_start_scan,
             commands::wa_get_overview,
             commands::wa_list_apps,
+            commands::wa_list_app_folders,
             commands::wa_get_app_icons,
             commands::wa_list_file_units,
             commands::wa_disk_tree_children,

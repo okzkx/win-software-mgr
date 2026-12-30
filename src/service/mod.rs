@@ -368,7 +368,41 @@ impl WinAtlasService {
         let rev = self.inner.revision.load(Ordering::SeqCst);
         let guard = self.inner.report.read().ok()?;
         let report = guard.as_ref()?;
-        Some(build_overview_dto(report, rev))
+        let scope = self
+            .inner
+            .scope_config
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let rules = self
+            .inner
+            .rules
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        Some(build_overview_dto(report, &scope, &rules, rev))
+    }
+
+    pub fn list_app_folders(&self, req: &ListAppFoldersReq) -> ListAppFoldersDto {
+        let Ok(guard) = self.inner.report.read() else {
+            return empty_list_app_folders();
+        };
+        let Some(report) = guard.as_ref() else {
+            return empty_list_app_folders();
+        };
+        let scope = self
+            .inner
+            .scope_config
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let rules = self
+            .inner
+            .rules
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        folder_groups::query_app_folders(report, &scope, &rules, req)
     }
 
     pub fn list_apps(&self, req: &ListAppsReq) -> ListAppsDto {
@@ -1747,6 +1781,18 @@ fn empty_list_apps() -> ListAppsDto {
     }
 }
 
+fn empty_list_app_folders() -> ListAppFoldersDto {
+    ListAppFoldersDto {
+        groups: Vec::new(),
+        total_folders: 0,
+        total_apps: 0,
+        total_residue_units: 0,
+        total_app_bytes: 0,
+        total_residue_bytes: 0,
+        max_item_bytes: 1,
+    }
+}
+
 fn empty_list_file_units() -> ListFileUnitsDto {
     ListFileUnitsDto {
         items: Vec::new(),
@@ -1859,7 +1905,12 @@ pub(crate) fn build_file_unit_item(unit: &FileUnit) -> FileUnitListItemDto {
     }
 }
 
-fn build_overview_dto(report: &ScanReport, revision: u64) -> OverviewDto {
+fn build_overview_dto(
+    report: &ScanReport,
+    scope_config: &ScanScopeConfig,
+    rules: &UserRules,
+    revision: u64,
+) -> OverviewDto {
     use crate::model::InstallSource;
 
     let portable_count = report
@@ -1952,7 +2003,7 @@ fn build_overview_dto(report: &ScanReport, revision: u64) -> OverviewDto {
         total_file_units: report.file_units.len(),
         function_buckets,
         non_app_buckets,
-        folder_buckets: Vec::new(),
+        folder_buckets: folder_groups::build_folder_buckets(report, scope_config, rules),
         top_apps,
         top_non_app_units,
         volume_count: report.volume_graphs.len(),
@@ -2224,10 +2275,20 @@ mod tests {
         assert_eq!(saved.theme, ThemeId::Dark);
         assert_eq!(saved.ui_zoom, 1.3);
 
-        // 2. Apps / FileUnits / DiskTree / Locate
+        // 2. Apps / AppFolders / FileUnits / DiskTree / Locate
         let apps = svc.list_apps(&ListAppsReq::default());
         assert_eq!(apps.total_matched, 1);
         assert_eq!(apps.items[0].id, "vs-code");
+
+        let folders = svc.list_app_folders(&ListAppFoldersReq::default());
+        assert_eq!(folders.total_folders, 1);
+        assert_eq!(folders.total_apps, 1);
+        assert_eq!(folders.groups[0].folder_path, r"Z:\Apps");
+        assert_eq!(
+            boot.overview.as_ref().unwrap().folder_buckets.len(),
+            1,
+            "总览应包含按文件夹轻量化汇总"
+        );
 
         let units = svc.list_file_units(&ListFileUnitsReq {
             include_deep_hits: Some(true),
