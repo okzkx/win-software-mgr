@@ -51,6 +51,7 @@ fn main() -> ExitCode {
         plugin_root: extract_arg_value(&args, "--plugin-root").map(PathBuf::from),
         data_dir: extract_arg_value(&args, "--data_dir")
             .or_else(|| extract_arg_value(&args, "--data-dir"))
+            .or_else(|| extract_arg_value(&args, "--state-dir"))
             .map(PathBuf::from),
         catalog_dir: extract_arg_value(&args, "--catalog-dir").map(PathBuf::from),
         app_html_override: extract_arg_value(&args, "--app-html").map(PathBuf::from),
@@ -62,14 +63,23 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// 解析命令行键值参数，自动过滤宿主展开后的空串（如 `--data_dir=`）防止误写当前工作目录
 fn extract_arg_value(args: &[String], flag: &str) -> Option<String> {
     let prefix = format!("{flag}=");
     for i in 0..args.len() {
         if args[i] == flag {
-            return args.get(i + 1).cloned();
+            let next = args.get(i + 1)?.trim();
+            if !next.is_empty() && !next.starts_with("--") {
+                return Some(next.to_string());
+            }
+            return None;
         }
         if let Some(rest) = args[i].strip_prefix(&prefix) {
-            return Some(rest.to_string());
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+            return None;
         }
     }
     None
