@@ -14,6 +14,8 @@ import type {
   FileUnitInspectorDto,
   FunctionCategory,
   GitCatalogStateDto,
+  ListAppFoldersDto,
+  ListAppFoldersReq,
   ListAppsDto,
   ListAppsReq,
   ListFileUnitsDto,
@@ -74,6 +76,14 @@ export class TauriTransport implements WinAtlasTransport {
 
   listApps(req: ListAppsReq): Promise<ListAppsDto> {
     return invoke<ListAppsDto>('wa_list_apps', { req });
+  }
+
+  listAppFolders(req: ListAppFoldersReq): Promise<ListAppFoldersDto> {
+    return invoke<ListAppFoldersDto>('wa_list_app_folders', { req });
+  }
+
+  getAppIcons(appIds: string[]): Promise<Record<string, string | null>> {
+    return invoke<Record<string, string | null>>('wa_get_app_icons', { appIds });
   }
 
   listFileUnits(req: ListFileUnitsReq): Promise<ListFileUnitsDto> {
@@ -194,6 +204,10 @@ export class TauriTransport implements WinAtlasTransport {
 
   revealPath(path: string): Promise<void> {
     return invoke<void>('wa_reveal_path', { path });
+  }
+
+  openInTerminal(path: string): Promise<void> {
+    return invoke<void>('wa_open_in_terminal', { path });
   }
 
   launchApp(exePath: string): Promise<void> {

@@ -1,4 +1,6 @@
 import React from 'react';
+import { AppIcon } from '../components/AppIcon';
+import type { WinAtlasTransport } from '../transport/types';
 import type {
   FunctionCategory,
   NonAppCategory,
@@ -8,6 +10,8 @@ import type {
 import { formatBytes, formatCount } from '../utils/format';
 
 interface OverviewViewProps {
+  transport: WinAtlasTransport;
+  revision: number;
   overview: OverviewDto | null;
   isScanning: boolean;
   onStartScan: () => void;
@@ -18,6 +22,8 @@ interface OverviewViewProps {
 }
 
 export const OverviewView: React.FC<OverviewViewProps> = ({
+  transport,
+  revision,
   overview,
   isScanning,
   onStartScan,
@@ -371,7 +377,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 onClick={() => onSelectTarget({ kind: 'app', appId: app.id })}
               >
                 <div className="wa-row-top" style={{ minWidth: 0, flex: 1 }}>
-                  <span className="wa-dot" style={{ background: app.accentHex }} />
+                  <AppIcon
+                    transport={transport}
+                    revision={revision}
+                    appId={app.id}
+                    name={app.name}
+                    accentHex={app.accentHex}
+                    size={22}
+                  />
                   <span className="wa-row-title" style={{ fontSize: 12.5 }}>
                     {app.name}
                   </span>

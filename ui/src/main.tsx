@@ -9,12 +9,14 @@ import {
   isTauriRuntime,
   TauriHostBridge,
 } from './host/tauriHostBridge';
+import { BrowserPreviewTransport } from './transport/browserPreviewTransport';
 import { TauriTransport } from './transport/tauriTransport';
 
 const rootEl = document.getElementById('root');
 if (rootEl) {
-  const hostBridge = isTauriRuntime() ? new TauriHostBridge() : new BrowserFallbackHostBridge();
-  const transport = new TauriTransport();
+  const isTauri = isTauriRuntime();
+  const hostBridge = isTauri ? new TauriHostBridge() : new BrowserFallbackHostBridge();
+  const transport = isTauri ? new TauriTransport() : new BrowserPreviewTransport();
   createRoot(rootEl).render(
     <React.StrictMode>
       <WinAtlasWorkbench transport={transport} hostBridge={hostBridge} />

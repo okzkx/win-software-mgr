@@ -58,6 +58,26 @@ function createMockBootstrap(prefsOverride?: Partial<AppPreferences>): Bootstrap
         fileCount: 120,
       },
     ],
+    folderBuckets: [
+      {
+        folderKey: 'd:\\',
+        folderPath: 'D:\\',
+        groupKind: 'apps',
+        isCustomDirectory: false,
+        appCount: 1,
+        residueCount: 0,
+        totalBytes: 900_000_000,
+      },
+      {
+        folderKey: 'c:\\users\\demo\\appdata\\local',
+        folderPath: 'C:\\Users\\Demo\\AppData\\Local',
+        groupKind: 'residue',
+        isCustomDirectory: false,
+        appCount: 0,
+        residueCount: 1,
+        totalBytes: 250_000_000,
+      },
+    ],
     topApps: [
       {
         id: 'steam',
@@ -268,6 +288,45 @@ function createMockTransport(boot: BootstrapDto): WinAtlasTransport {
       maxItemBytes: 900_000_000,
       hasMore: false,
     }),
+    listAppFolders: vi.fn().mockResolvedValue({
+      groups: [
+        {
+          folderKey: 'd:\\',
+          folderPath: 'D:\\',
+          groupKind: 'apps',
+          isCustomDirectory: false,
+          appCount: 1,
+          residueCount: 0,
+          appBytes: 900_000_000,
+          residueBytes: 0,
+          totalBytes: 900_000_000,
+          apps: boot.overview?.topApps ?? [],
+          residueUnits: [],
+        },
+        {
+          folderKey: 'c:\\users\\demo\\appdata\\local',
+          folderPath: 'C:\\Users\\Demo\\AppData\\Local',
+          groupKind: 'residue',
+          isCustomDirectory: false,
+          appCount: 0,
+          residueCount: 1,
+          appBytes: 0,
+          residueBytes: 250_000_000,
+          totalBytes: 250_000_000,
+          apps: [],
+          residueUnits: boot.overview?.topNonAppUnits ?? [],
+        },
+      ],
+      totalFolders: 2,
+      totalApps: 1,
+      totalResidueUnits: 1,
+      totalAppBytes: 900_000_000,
+      totalResidueBytes: 250_000_000,
+      maxItemBytes: 900_000_000,
+    }),
+    getAppIcons: vi.fn().mockResolvedValue({
+      steam: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    }),
     listFileUnits: vi.fn().mockResolvedValue({
       items: boot.overview?.topNonAppUnits ?? [],
       totalMatched: 1,
@@ -336,6 +395,7 @@ function createMockTransport(boot: BootstrapDto): WinAtlasTransport {
       recovery_hint: '可在 Windows 回收站中还原',
     }),
     revealPath: vi.fn().mockResolvedValue(undefined),
+    openInTerminal: vi.fn().mockResolvedValue(undefined),
     launchApp: vi.fn().mockResolvedValue(undefined),
     openCatalogFolder: vi.fn().mockResolvedValue(undefined),
     getPreferences: vi.fn().mockResolvedValue(boot.preferences),
@@ -388,7 +448,7 @@ describe('WinAtlasWorkbench 双宿 UI 契约', () => {
       expect(host.setUiZoom).toHaveBeenCalledWith(1.3);
     });
 
-    fireEvent.click(screen.getByText('深邃夜墨'));
+    fireEvent.click(screen.getByText('深色模式'));
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe('dark');
     });

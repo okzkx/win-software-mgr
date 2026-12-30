@@ -753,7 +753,39 @@
   gap: 14px;
 }
 
-/* 语义圆点、徽章、微柱条 */
+/* 语义圆点、应用图标、徽章、微柱条 */
+.wa-root .wa-app-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  font-weight: 700;
+  line-height: 1;
+  overflow: hidden;
+  user-select: none;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.wa-root .wa-app-icon-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  animation: wa-icon-fade-in 160ms ease both;
+}
+
+@keyframes wa-icon-fade-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 .wa-root .wa-dot {
   width: 8px;
   height: 8px;

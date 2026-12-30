@@ -11,6 +11,7 @@ import type {
   TreeNodeInspectorDto,
 } from '../types';
 import { formatBytes, formatCount, formatTimestamp } from '../utils/format';
+import { AppIcon } from './AppIcon';
 import { IconTrash } from './Icons';
 
 interface InspectorPanelProps {
@@ -157,8 +158,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     return (
       <aside className="wa-inspector" style={{ width }} aria-label="应用详情检视器">
         <div className="wa-insp-section">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="wa-dot" style={{ width: 10, height: 10, background: appDetail.accentHex }} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <AppIcon
+              transport={transport}
+              revision={revision}
+              appId={appDetail.id}
+              name={appDetail.name}
+              accentHex={appDetail.accentHex}
+              size={32}
+            />
             <span style={{ fontSize: 15, fontWeight: 700, wordBreak: 'break-word' }}>
               {appDetail.name}
             </span>
@@ -501,7 +509,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   className={`wa-chip ${unitDetail.linkedAppId === cand.id ? 'is-active' : ''}`}
                   onClick={() => void onOverridePathApp(unitDetail.path, cand.id)}
                 >
-                  <span className="wa-dot" style={{ width: 6, height: 6, background: cand.accentHex }} />
+                  <AppIcon
+                    transport={transport}
+                    revision={revision}
+                    appId={cand.id}
+                    name={cand.name}
+                    accentHex={cand.accentHex}
+                    size={16}
+                  />
                   <span>{cand.name}</span>
                 </button>
               ))}
@@ -641,9 +656,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       className={`wa-chip ${treeDetail.linkedAppId === cand.id ? 'is-active' : ''}`}
                       onClick={() => void onOverridePathApp(treeDetail.fullPath, cand.id)}
                     >
-                      <span
-                        className="wa-dot"
-                        style={{ width: 6, height: 6, background: cand.accentHex }}
+                      <AppIcon
+                        transport={transport}
+                        revision={revision}
+                        appId={cand.id}
+                        name={cand.name}
+                        accentHex={cand.accentHex}
+                        size={16}
                       />
                       <span>{cand.name}</span>
                     </button>

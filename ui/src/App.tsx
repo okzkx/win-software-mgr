@@ -10,20 +10,21 @@ import { StatusBar } from './components/StatusBar';
 import { TopBar } from './components/TopBar';
 import type { HostBridge } from './host/types';
 import type { WinAtlasTransport } from './transport/types';
-import type {
-  ActiveViewId,
-  AppPreferences,
-  BootstrapDto,
-  CleanupExecutionReport,
-  CleanupPlan,
-  FunctionCategory,
-  GitCatalogStateDto,
-  NonAppCategory,
-  OverviewDto,
-  ScanScopeConfig,
-  ScanStatusDto,
-  SelectedTarget,
-  ThemeId,
+import {
+  normalizeThemeId,
+  type ActiveViewId,
+  type AppPreferences,
+  type BootstrapDto,
+  type CleanupExecutionReport,
+  type CleanupPlan,
+  type FunctionCategory,
+  type GitCatalogStateDto,
+  type NonAppCategory,
+  type OverviewDto,
+  type ScanScopeConfig,
+  type ScanStatusDto,
+  type SelectedTarget,
+  type ThemeId,
 } from './types';
 import { clampZoom } from './utils/format';
 import { AppsView } from './views/AppsView';
@@ -247,13 +248,17 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
         ]);
         if (disposed) return;
 
+        const normalizedPrefs: AppPreferences = {
+          ...bootDto.preferences,
+          theme: normalizeThemeId(bootDto.preferences.theme),
+        };
         setBoot(bootDto);
-        setPrefs(bootDto.preferences);
+        setPrefs(normalizedPrefs);
         setPrefsLoaded(true);
 
         // MCP 宿主优先使用宿主下发的 theme，绝不被私有默认/历史偏好覆盖
         if (hostBridge.hostKind !== 'mcp' || hostBridge.getHostThemeMode() === null) {
-          setActiveTheme(bootDto.preferences.theme);
+          setActiveTheme(normalizedPrefs.theme);
         }
 
         setScanStatus(bootDto.scanStatus);
@@ -598,6 +603,8 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
         <main className="wa-main">
           {activeView === 'overview' && (
             <OverviewView
+              transport={transport}
+              revision={revision}
               overview={overview}
               isScanning={scanStatus.isScanning}
               onStartScan={() => void handleStartScan()}
@@ -807,6 +814,8 @@ export const WinAtlasWorkbench: React.FC<WinAtlasWorkbenchProps> = ({
 
       <CommandPalette
         open={paletteOpen}
+        transport={transport}
+        revision={revision}
         overview={overview}
         onClose={() => setPaletteOpen(false)}
         onSelectView={(v) => navigateView(v)}

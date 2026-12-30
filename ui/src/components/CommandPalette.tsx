@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { WinAtlasTransport } from '../transport/types';
 import type { ActiveViewId, AppListItemDto, OverviewDto } from '../types';
 import { formatBytes } from '../utils/format';
+import { AppIcon } from './AppIcon';
 import { IconSearch } from './Icons';
 
 interface CommandPaletteProps {
   open: boolean;
+  transport: WinAtlasTransport;
+  revision: number;
   overview: OverviewDto | null;
   onClose: () => void;
   onSelectView: (view: ActiveViewId) => void;
@@ -19,11 +23,14 @@ interface PaletteEntry {
   label: string;
   meta: string;
   kind: string;
+  app?: AppListItemDto;
   run: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
+  transport,
+  revision,
   overview,
   onClose,
   onSelectView,
@@ -110,6 +117,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       label: app.name,
       meta: `${app.functionShortLabel} · ${formatBytes(app.displayBytes)}`,
       kind: '应用',
+      app,
       run: () => onSelectApp(app.id),
     }));
 
@@ -209,7 +217,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 }}
               >
                 <div className="wa-row-top">
-                  <span className="wa-badge is-info">{item.kind}</span>
+                  {item.app ? (
+                    <AppIcon
+                      transport={transport}
+                      revision={revision}
+                      appId={item.app.id}
+                      name={item.app.name}
+                      accentHex={item.app.accentHex}
+                      size={18}
+                    />
+                  ) : (
+                    <span className="wa-badge is-info">{item.kind}</span>
+                  )}
                   <span className="wa-row-title" style={{ fontSize: 12.5 }}>
                     {item.label}
                   </span>

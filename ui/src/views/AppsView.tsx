@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AppIcon } from '../components/AppIcon';
 import type { WinAtlasTransport } from '../transport/types';
 import type {
   CategoryMetaDto,
@@ -170,7 +171,14 @@ export const AppsView: React.FC<AppsViewProps> = ({
                 >
                   <div className="wa-row-main">
                     <div className="wa-row-top">
-                      <span className="wa-dot" style={{ background: app.accentHex }} />
+                      <AppIcon
+                        transport={transport}
+                        revision={revision}
+                        appId={app.id}
+                        name={app.name}
+                        accentHex={app.accentHex}
+                        size={24}
+                      />
                       <span className="wa-row-title">{app.name}</span>
                       {app.version && (
                         <span className="wa-mono" style={{ fontSize: 10.5, color: 'var(--fg-muted)' }}>

@@ -1,5 +1,12 @@
-export type ThemeId = 'light' | 'dark' | 'warm_beige';
+export type ThemeId = 'light' | 'dark' | 'clean_white';
 export type ActiveViewId = 'overview' | 'apps' | 'non_app' | 'files' | 'tree' | 'git';
+
+/** 兼容旧版偏好中的 warm_beige，统一归一为 clean_white */
+export function normalizeThemeId(raw: string | null | undefined): ThemeId {
+  if (raw === 'dark') return 'dark';
+  if (raw === 'clean_white' || raw === 'warm_beige') return 'clean_white';
+  return 'light';
+}
 
 export type FunctionCategory =
   | 'development'
@@ -290,6 +297,7 @@ export interface OverviewDto {
   totalFileUnits: number;
   functionBuckets: FunctionBucketDto[];
   nonAppBuckets: NonAppBucketDto[];
+  folderBuckets: FolderBucketDto[];
   topApps: AppListItemDto[];
   topNonAppUnits: FileUnitListItemDto[];
   volumeCount: number;
@@ -429,6 +437,49 @@ export interface ListAppsDto {
   totalBytes: number;
   maxItemBytes: number;
   hasMore: boolean;
+}
+
+export type FolderGroupKind = 'apps' | 'mixed' | 'residue' | 'registry_only';
+
+export interface FolderBucketDto {
+  folderKey: string;
+  folderPath: string;
+  groupKind: FolderGroupKind;
+  isCustomDirectory: boolean;
+  appCount: number;
+  residueCount: number;
+  totalBytes: number;
+}
+
+export interface AppFolderGroupDto {
+  folderKey: string;
+  folderPath: string;
+  groupKind: FolderGroupKind;
+  isCustomDirectory: boolean;
+  appCount: number;
+  residueCount: number;
+  appBytes: number;
+  residueBytes: number;
+  totalBytes: number;
+  apps: AppListItemDto[];
+  residueUnits: FileUnitListItemDto[];
+}
+
+export interface ListAppFoldersReq {
+  kindFilter?: 'all' | 'apps' | 'residue' | 'custom';
+  folderKey?: string | null;
+  query?: string;
+  sortBy?: 'size_desc' | 'count_desc' | 'path_asc';
+}
+
+export interface ListAppFoldersDto {
+  groups: AppFolderGroupDto[];
+  totalFolders: number;
+  totalApps: number;
+  totalResidueUnits: number;
+  totalAppBytes: number;
+  totalResidueBytes: number;
+  maxItemBytes: number;
 }
 
 export interface ListFileUnitsReq {
