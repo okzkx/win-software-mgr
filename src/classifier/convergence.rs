@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::{
     KNOWN_APP_DATA_ALIASES, KNOWN_CREDENTIAL_DOT_DIRS, KNOWN_MICROSOFT_SUBSYSTEM_DIRS,
     KNOWN_SYSTEM_DIR_NAMES, KNOWN_TEMP_AND_CACHE_DIR_NAMES, KNOWN_USER_CONFIG_DOT_DIRS,
+    is_edr_ransomware_decoy_name,
 };
 use crate::classifier::boundary::{
     DirectoryBoundaryKind, TreeBoundaryMap, analyze_tree_boundaries, is_regenerable_cache_dir_name,
@@ -940,16 +941,26 @@ pub fn converge_volume_tree(
                 .as_deref()
                 .is_some_and(is_app_data_or_config_path)
             {
-                let name_low = tree.node_name(node_id).to_ascii_lowercase();
+                let raw_name = tree.node_name(node_id);
+                let name_low = raw_name.to_ascii_lowercase();
                 let trimmed_dot = name_low.trim_start_matches('.');
                 let norm_str = norm_path_opt.as_deref().unwrap_or("");
                 let is_ms_subsystem = norm_str.contains(r"\programdata\microsoft\")
+                    || norm_str.contains(r"\programdata\asus\")
                     || ((norm_str.contains(r"\appdata\local\microsoft\")
-                        || norm_str.contains(r"\appdata\roaming\microsoft\"))
+                        || norm_str.contains(r"\appdata\roaming\microsoft\")
+                        || norm_str.contains(r"\appdata\locallow\microsoft\"))
                         && (KNOWN_MICROSOFT_SUBSYSTEM_DIRS.contains(&name_low.as_str())
                             || name_low.starts_with("clr_v")
                             || name_low.starts_with("pad.console.host.exe_strongname_")));
-                if KNOWN_SYSTEM_DIR_NAMES.contains(&name_low.as_str()) || is_ms_subsystem {
+                if is_edr_ransomware_decoy_name(raw_name) {
+                    node_decisions[idx] = pool.intern(AttributionDecision::NonApp {
+                        category: NonAppCategory::SystemAndRuntimes,
+                        confidence: 99,
+                        reason: "终端安全防护软件反勒索诱饵目录（严禁修改或清理）".to_string(),
+                        associated_app: None,
+                    });
+                } else if KNOWN_SYSTEM_DIR_NAMES.contains(&name_low.as_str()) || is_ms_subsystem {
                     node_decisions[idx] = pool.intern(AttributionDecision::NonApp {
                         category: NonAppCategory::SystemAndRuntimes,
                         confidence: 92,
@@ -958,6 +969,7 @@ pub fn converge_volume_tree(
                     });
                 } else if KNOWN_CREDENTIAL_DOT_DIRS.contains(&name_low.as_str())
                     || KNOWN_USER_CONFIG_DOT_DIRS.contains(&name_low.as_str())
+                    || name_low == "xdg.config"
                 {
                     node_decisions[idx] = pool.intern(AttributionDecision::NonApp {
                         category: NonAppCategory::ScriptsAndConfigs,
@@ -1306,6 +1318,14 @@ fn classify_unclaimed_file_node(
     rules: &UserRules,
 ) -> AttributionDecision {
     let name = tree.node_name(node_id);
+    if is_edr_ransomware_decoy_name(name) {
+        return AttributionDecision::NonApp {
+            category: NonAppCategory::SystemAndRuntimes,
+            confidence: 99,
+            reason: "终端安全防护软件反勒索诱饵文件（严禁修改或清理）".to_string(),
+            associated_app: None,
+        };
+    }
     let ext = name
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())

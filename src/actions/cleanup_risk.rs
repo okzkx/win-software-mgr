@@ -18,6 +18,7 @@ use crate::classifier::convergence::AttributionDecision;
 use crate::classifier::non_app::VIRTUAL_DISK_EXTENSIONS;
 use crate::format::normalize_path_key;
 use crate::model::{AttributionRole, FileOwnership, NonAppCategory, ScanReport};
+use crate::scanner::portable_git::is_bare_or_external_git_dir;
 
 /// 清理风险等级（严格四级）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -458,12 +459,12 @@ fn assess_by_path_heuristics(raw: &str, path: &Path) -> CleanupRiskAssessment {
     }
 }
 
-/// 检查目标目录本身或其直接一级子目录是否包含 `.git` 仓库标志
+/// 检查目标目录本身或其直接一级子目录是否包含 `.git` 仓库或外置/裸 Git 目录标志
 fn contains_git_repository(path: &Path) -> bool {
     if !path.is_dir() {
         return false;
     }
-    if path.join(".git").exists() {
+    if path.join(".git").exists() || is_bare_or_external_git_dir(path) {
         return true;
     }
     let Ok(rd) = std::fs::read_dir(path) else {
@@ -471,7 +472,7 @@ fn contains_git_repository(path: &Path) -> bool {
     };
     for entry in rd.flatten().take(64) {
         let p = entry.path();
-        if p.is_dir() && p.join(".git").exists() {
+        if p.is_dir() && (p.join(".git").exists() || is_bare_or_external_git_dir(&p)) {
             return true;
         }
     }
@@ -543,10 +544,19 @@ mod tests {
         let r_app = assess_cleanup_risk(&app_dir.to_string_lossy(), &guard, Some(&report));
         assert_eq!(r_app.risk_level, CleanupRiskLevel::Forbidden);
 
-        // 2. HighProtected：含 .git 的源码工程 & 个人 PDF
+        // 2. HighProtected：含 .git 的源码工程、外置裸 Git 目录 & 个人 PDF
         let r_git = assess_cleanup_risk(&git_repo.to_string_lossy(), &guard, Some(&report));
         assert_eq!(r_git.risk_level, CleanupRiskLevel::HighProtected);
         assert!(!r_git.allowed_by_default);
+
+        let ext_git = tmp.path().join(".agents-git");
+        std::fs::create_dir_all(ext_git.join("objects")).unwrap();
+        std::fs::create_dir_all(ext_git.join("refs")).unwrap();
+        std::fs::write(ext_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let r_ext_git = assess_cleanup_risk(&ext_git.to_string_lossy(), &guard, Some(&report));
+        assert_eq!(r_ext_git.risk_level, CleanupRiskLevel::HighProtected);
+        assert_eq!(r_ext_git.code, "GIT_REPOSITORY_PROTECTED");
+        assert!(!r_ext_git.allowed_by_default);
 
         let r_pdf = assess_cleanup_risk(
             &tmp.path().join("contract.pdf").to_string_lossy(),

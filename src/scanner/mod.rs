@@ -1083,7 +1083,7 @@ pub fn populate_identity_tokens(app: &mut AppRecord) {
     }
 
     // 为包管理器工具集（~/.local/bin、~/.cargo/bin、npm/node_modules、uv/tools）收录已安装的命令与包名令牌，
-    // 使对应 CLI 的数据目录（如 AppData\Local\rtk、~/.metabot、AppData\Local\tauri）能准确归属而非误判孤立残留
+    // 使对应 CLI 的数据目录（如 AppData\Local\rtk、~/.lark-cli、AppData\Roaming\openspec）能准确归属而非误判孤立残留
     if app.install_source == InstallSource::PackageManager
         && let Some(loc) = &app.install_location
         && let Ok(rd) = std::fs::read_dir(loc)
@@ -1113,8 +1113,51 @@ pub fn populate_identity_tokens(app: &mut AppRecord) {
                 }
             } else if p.is_dir() {
                 let dname = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if !dname.starts_with('.') && !dname.starts_with('@') && dname.len() >= 3 {
+                if dname.starts_with('@') {
+                    // 展开 scoped npm 包（如 @scope/pkg），收录有意义的子包名
+                    if let Ok(scoped_rd) = std::fs::read_dir(&p) {
+                        for sub in scoped_rd.flatten().take(32) {
+                            if sub.path().is_dir() {
+                                let sname = sub.file_name().to_string_lossy().to_ascii_lowercase();
+                                if sname.len() >= 4
+                                    && !matches!(sname.as_str(), "cli" | "core" | "sdk" | "utils")
+                                {
+                                    push_unique(sname);
+                                }
+                            }
+                        }
+                    }
+                } else if !dname.starts_with('.') && dname.len() >= 3 {
                     push_unique(dname);
+                }
+            }
+        }
+
+        // npm 全局可执行 shim（如 lark-cli.cmd、openspec.cmd、wrangler.cmd）位于 node_modules 的父目录 AppData\Roaming\npm 下
+        let loc_path = Path::new(loc);
+        if loc_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("node_modules"))
+            && let Some(npm_bin_dir) = loc_path.parent()
+            && let Ok(bin_rd) = std::fs::read_dir(npm_bin_dir)
+        {
+            for entry in bin_rd.flatten().take(256) {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
+                    continue;
+                };
+                if !ext.eq_ignore_ascii_case("cmd") && !ext.eq_ignore_ascii_case("ps1") {
+                    continue;
+                }
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    let low = stem.to_ascii_lowercase();
+                    if !low.starts_with('.') && low.len() >= 3 {
+                        push_unique(low);
+                    }
                 }
             }
         }

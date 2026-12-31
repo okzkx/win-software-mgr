@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-use crate::catalog::KNOWN_CREDENTIAL_DOT_DIRS;
+use crate::catalog::{KNOWN_CREDENTIAL_DOT_DIRS, is_edr_ransomware_decoy_name};
 use crate::format::normalize_path_key;
 use crate::model::ScanReport;
 
@@ -212,6 +212,20 @@ impl PathSafetyGuard {
             return PathSafetyVerdict::Blocked {
                 code: "SYSTEM_PATH_PROTECTED",
                 reason,
+            };
+        }
+
+        // 1B. 终端安全防护软件植入的反勒索诱饵文件/目录硬拦截（触碰将触发 EDR 勒索隔离）
+        if path_obj
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(is_edr_ransomware_decoy_name)
+        {
+            return PathSafetyVerdict::Blocked {
+                code: "EDR_DECOY_PROTECTED",
+                reason: format!(
+                    "路径命中终端安全防护软件反勒索诱饵特征（Cortex XDR 等），严禁移动或清理：{trimmed}"
+                ),
             };
         }
 
@@ -499,6 +513,32 @@ mod tests {
         // 普通沙箱目录内文件应放行
         let safe_file = tmp.path().join("SandboxDownloads").join("old_setup.exe");
         assert!(guard.check_source_path(&safe_file.to_string_lossy()).is_allowed());
+
+        // 终端安全软件反勒索诱饵硬拦截
+        assert_eq!(
+            guard
+                .check_source_path(&tmp.path().join("!!!!!2673185631").to_string_lossy())
+                .block_code(),
+            Some("EDR_DECOY_PROTECTED")
+        );
+        assert_eq!(
+            guard
+                .check_source_path(&tmp.path().join("XORXOR10844604.doc").to_string_lossy())
+                .block_code(),
+            Some("EDR_DECOY_PROTECTED")
+        );
+        assert_eq!(
+            guard
+                .check_source_path(&tmp.path().join("ZZZZZ4234323830.sql").to_string_lossy())
+                .block_code(),
+            Some("EDR_DECOY_PROTECTED")
+        );
+        assert_eq!(
+            guard
+                .check_source_path(&tmp.path().join("dApfr296082889.pst").to_string_lossy())
+                .block_code(),
+            Some("EDR_DECOY_PROTECTED")
+        );
 
         // 用户密钥点目录与 .config 顶层容器硬拦截
         if let Some(home) = dirs::home_dir() {

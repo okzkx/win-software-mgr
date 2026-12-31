@@ -4,13 +4,17 @@ use std::path::{Path, PathBuf};
 
 use crate::model::GitRepoInfo;
 
-/// 快速纯 Rust 解析 `.git` 目录或 worktree 指针，不启动子进程
+/// 判断目录本身是否为裸仓库或通过 `--separate-git-dir` 外置的 Git 元数据目录（如 `~/.agents-git`）
+pub fn is_bare_or_external_git_dir(dir: &Path) -> bool {
+    dir.is_dir()
+        && dir.join("HEAD").is_file()
+        && dir.join("objects").is_dir()
+        && dir.join("refs").is_dir()
+}
+
+/// 快速纯 Rust 解析 `.git` 目录、worktree 指针或外置/裸 Git 目录，不启动子进程
 pub fn inspect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
     let dot_git = dir.join(".git");
-    if !dot_git.exists() {
-        return None;
-    }
-
     let git_dir = if dot_git.is_dir() {
         dot_git
     } else if dot_git.is_file() {
@@ -23,6 +27,8 @@ pub fn inspect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
         } else {
             dir.join(candidate)
         }
+    } else if is_bare_or_external_git_dir(dir) {
+        dir.to_path_buf()
     } else {
         return None;
     };
@@ -179,6 +185,12 @@ pub fn discover_package_manager_apps_in(
             }
             let name = entry.file_name().to_string_lossy().to_string();
             if name.eq_ignore_ascii_case("scoop") {
+                found.push(PackageManagerApp {
+                    name: "Scoop".to_string(),
+                    manager: "Scoop",
+                    install_dir: path,
+                    executable: None,
+                });
                 continue;
             }
             let current = path.join("current");
@@ -497,5 +509,36 @@ mod tests {
         };
         let (cat, _, _) = classify_app_function(&betop, &UserRules::default());
         assert_eq!(cat, FunctionCategory::Gaming);
+    }
+
+    #[test]
+    fn detects_external_separate_git_dir_and_scoop_self_dir() {
+        let tmp = TempDir::new().unwrap();
+        let ext_git = tmp.path().join(".agents-git");
+        std::fs::create_dir_all(ext_git.join("objects")).unwrap();
+        std::fs::create_dir_all(ext_git.join("refs")).unwrap();
+        std::fs::write(ext_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            ext_git.join("config"),
+            "[remote \"origin\"]\n\turl = https://example.com/agents.git\n",
+        )
+        .unwrap();
+
+        assert!(is_bare_or_external_git_dir(&ext_git));
+        let info = inspect_git_repo(&ext_git).expect("应识别外置 Git 元数据目录");
+        assert_eq!(info.branch, "main");
+        assert_eq!(
+            info.remote_url.as_deref(),
+            Some("https://example.com/agents.git")
+        );
+
+        let scoop_self = tmp.path().join("scoop").join("apps").join("scoop");
+        std::fs::create_dir_all(&scoop_self).unwrap();
+        let apps = discover_package_manager_apps_in(tmp.path(), None, None);
+        assert!(
+            apps.iter()
+                .any(|a| a.name == "Scoop" && a.install_dir == scoop_self),
+            "Scoop 自身目录应归属为包管理器应用"
+        );
     }
 }

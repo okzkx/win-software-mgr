@@ -11,19 +11,32 @@ pub const KNOWN_APP_DATA_ALIASES: &[(&str, &[&str], &str)] = &[
     (".copilot", &["visual studio code", "vscode", "visual studio", "copilot"], "config"),
     ("copilot", &["visual studio code", "vscode", "visual studio", "copilot"], "config"),
     (".templateengine", &["dotnet", ".net", "visual studio"], "cache"),
+    (".nuget", &["dotnet", ".net", "visual studio"], "cache"),
+    ("nuget", &["dotnet", ".net", "visual studio"], "cache"),
     (".android", &["android studio", "unity"], "config"),
     (".m2", &["corretto", "java", "jdk", "openjdk", "maven", "intellij", "android studio"], "cache"),
     (".matplotlib", &["python"], "cache"),
+    ("matplotlib", &["python"], "cache"),
+    ("jedi", &["python"], "cache"),
     (".keras", &["python"], "config"),
     (".mume", &["visual studio code", "vscode"], "config"),
     (".crossnote", &["visual studio code", "vscode"], "config"),
     (".rest-client", &["visual studio code", "vscode"], "config"),
     (".omnisharp", &["visual studio code", "vscode", "dotnet"], "cache"),
+    ("csdevkit", &["visual studio code", "vscode"], "cache"),
+    ("emmylua_ls", &["visual studio code", "vscode", "lua language server"], "cache"),
     ("cmaketools", &["visual studio code", "vscode", "cmake"], "cache"),
     ("node-gyp", &["node.js", "nodejs"], "cache"),
+    ("electron", &["node.js", "nodejs", "npm"], "cache"),
+    ("dotslash", &["node.js", "nodejs", "npm"], "cache"),
     ("ms-playwright", &["node.js", "nodejs", "python", "playwright"], "cache"),
+    ("ms-playwright-go", &["node.js", "nodejs", "python", "playwright"], "cache"),
+    ("ms-playwright-mcp", &["node.js", "nodejs", "python", "playwright"], "cache"),
+    (".playwright", &["node.js", "nodejs", "python", "playwright"], "cache"),
+    (".playwright-mcp", &["node.js", "nodejs", "python", "playwright"], "cache"),
     ("pnpm-state", &["pnpm", "node.js", "nodejs"], "cache"),
     ("tauri", &["rust", "rustup", "cargo"], "cache"),
+    ("ort.pyke.io", &["rust", "rustup", "cargo"], "cache"),
     ("fastmcp", &["python", "uv"], "cache"),
     ("forkdata", &["fork"], "config"),
     ("icsharpcode", &["ilspy", "ilspycmd", "ic#code"], "config"),
@@ -48,6 +61,7 @@ pub const KNOWN_APP_DATA_ALIASES: &[(&str, &[&str], &str)] = &[
     ("microsoft\\word", &["microsoft office", "microsoft 365", "office"], "config"),
     ("microsoft\\excel", &["microsoft office", "microsoft 365", "office"], "config"),
     ("microsoft\\powerpoint", &["microsoft office", "microsoft 365", "office"], "config"),
+    ("microsoft\\olk", &["outlook", "microsoft office"], "data"),
     ("cursor", &["cursor"], "config"),
     (".cursor", &["cursor"], "config"),
     ("zed", &["zed"], "config"),
@@ -79,6 +93,8 @@ pub const KNOWN_APP_DATA_ALIASES: &[(&str, &[&str], &str)] = &[
     ("tencent\\im", &["qq"], "data"),
     ("tencent\\qmdownload", &["qq音乐", "qqmusic"], "cache"),
     ("tencent\\qqlive", &["qq音乐", "qqmusic", "qq", "腾讯视频"], "cache"),
+    ("tencent\\qqtempsys", &["qq", "qq音乐", "qqmusic"], "cache"),
+    ("tencent\\deskupdate", &["qq", "qq音乐", "qqmusic"], "cache"),
     ("qmlogex", &["qq音乐", "qqmusic"], "cache"),
     ("tianxiang", &["qq", "qq音乐", "qqmusic", "wegame"], "config"),
     ("xweb_webview", &["qq", "wechat", "微信"], "cache"),
@@ -161,6 +177,35 @@ pub const KNOWN_APP_DATA_ALIASES: &[(&str, &[&str], &str)] = &[
     ("powertoys", &["powertoys"], "config"),
     ("listary", &["listary"], "config"),
     ("renderdoc", &["renderdoc"], "config"),
+    ("qrenderdoc", &["renderdoc"], "config"),
+    ("rdc", &["renderdoc"], "data"),
+    ("cyvera", &["cortex xdr", "palo alto networks"], "data"),
+    ("palo alto networks", &["cortex xdr", "palo alto networks"], "data"),
+    ("transbay", &["tbprotect", "yunshu", "云枢"], "data"),
+    ("aidr", &["yunshu", "云枢", "tbprotect"], "data"),
+    ("dbeaverdata", &["dbeaver"], "data"),
+    ("scooter software", &["beyond compare"], "config"),
+    ("tortoiseoverlays", &["tortoisesvn", "tortoisegit"], "data"),
+    ("subversion", &["tortoisesvn", "subversion"], "config"),
+    ("oracle", &["java", "openjdk", "jdk"], "data"),
+    ("sun", &["java", "openjdk", "jdk"], "data"),
+    ("sdp", &["snapdragon profiler"], "data"),
+    ("gtk", &["snapdragon profiler", "gimp", "inkscape"], "data"),
+    ("gtk-3.0", &["snapdragon profiler", "gimp", "inkscape"], "config"),
+    ("hd-multiinstancemanager", &["bluestacks"], "cache"),
+    ("bst_boost_interprocess", &["bluestacks"], "cache"),
+    ("netease\\mumuplayer", &["mumu", "mumu模拟器"], "data"),
+    ("netease\\mumunx", &["mumu", "mumu模拟器"], "config"),
+    ("netease\\mumuremote", &["mumu", "mumu模拟器"], "config"),
+    ("mumuremote", &["mumu", "mumu模拟器"], "config"),
+    ("nemuserver", &["mumu", "mumu模拟器"], "data"),
+    ("leidian14", &["雷电模拟器", "ldplayer"], "data"),
+    ("leidian9", &["雷电模拟器", "ldplayer"], "data"),
+    (".ld9virtualbox", &["雷电模拟器", "ldplayer", "ld9boxsup"], "cache"),
+    ("changzhi2", &["雷电模拟器", "ldplayer"], "data"),
+    ("ldtmp", &["雷电模拟器", "ldplayer"], "cache"),
+    ("lddownloader", &["雷电模拟器", "ldplayer"], "cache"),
+    (".agy-files", &["antigravity"], "config"),
     ("wireshark", &["wireshark"], "config"),
     ("postman", &["postman"], "data"),
     ("docker", &["docker"], "data"),
@@ -303,14 +348,18 @@ pub const KNOWN_SYSTEM_DIR_NAMES: &[&str] = &[
     "teamsmeetingaddin",
     "office",
     "visual studio",
+    "microsoft_corporation",
+    "vulkanrt",
+    "mslivestickerwhitelist",
 ];
 
-/// 位于 `\AppData\{Local,Roaming}\Microsoft\` 下的 Windows / Microsoft 内置子系统目录名
+/// 位于 `\AppData\{Local,Roaming,LocalLow}\Microsoft\` 下的 Windows / Microsoft 内置子系统目录名
 pub const KNOWN_MICROSOFT_SUBSYSTEM_DIRS: &[&str] = &[
     "mmc",
     "installer",
     "html help",
     "input",
+    "inputpersonalization",
     "feeds",
     "oneauth",
     "fluency",
@@ -326,10 +375,47 @@ pub const KNOWN_MICROSOFT_SUBSYSTEM_DIRS: &[&str] = &[
     "appcenter",
     "applicationinsights",
     "vsapplicationinsights",
+    "vscommon",
+    "rmslocalstorage",
+    "ria",
     "azure devops",
     "communicator",
     "publisher",
 ];
+
+/// 判断文件或目录名是否属于终端安全防护软件（如 Cortex XDR / Traps）植入的反勒索诱饵（Canary / Decoy）。
+/// 此类诱饵遍布 AppData 与 ProgramData，任何修改或删除都会触发安全软件勒索告警甚至隔离进程，必须永久硬拦截。
+pub fn is_edr_ransomware_decoy_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.len() < 11 || !trimmed.is_ascii() {
+        return false;
+    }
+    // 剥离单层常见文档/媒体扩展名（如 .doc / .xlsx / .pdf / .sql / .pst / .pem / .avi），也支持无后缀诱饵目录
+    let stem = match trimmed.rsplit_once('.') {
+        Some((base, ext))
+            if !ext.is_empty()
+                && ext.len() <= 8
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            base
+        }
+        _ => trimmed,
+    };
+
+    let digits_tail = if let Some(rest) = stem.strip_prefix("!!!!!") {
+        Some(rest)
+    } else if let Some(rest) = stem.strip_prefix("dApfr") {
+        Some(rest)
+    } else if stem.len() > 6 && stem[..6].eq_ignore_ascii_case("xorxor") {
+        Some(&stem[6..])
+    } else if stem.len() > 5 && stem[..5].eq_ignore_ascii_case("zzzzz") {
+        Some(&stem[5..])
+    } else {
+        None
+    };
+
+    digits_tail.is_some_and(|tail| tail.len() >= 6 && tail.bytes().all(|b| b.is_ascii_digit()))
+}
 
 /// 用户主目录下存放 SSH/GPG/云凭证的核心密钥点目录（严禁归为孤立残留，且安全守卫硬拦截）
 pub const KNOWN_CREDENTIAL_DOT_DIRS: &[&str] = &[
@@ -391,4 +477,5 @@ pub const KNOWN_TEMP_AND_CACHE_DIR_NAMES: &[&str] = &[
     "dbg",
     "diagnostics",
     "telemetry",
+    "scantemp",
 ];

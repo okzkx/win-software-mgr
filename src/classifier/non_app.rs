@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::catalog::{
     KNOWN_CREDENTIAL_DOT_DIRS, KNOWN_MICROSOFT_SUBSYSTEM_DIRS, KNOWN_SYSTEM_DIR_NAMES,
-    KNOWN_TEMP_AND_CACHE_DIR_NAMES, KNOWN_USER_CONFIG_DOT_DIRS,
+    KNOWN_TEMP_AND_CACHE_DIR_NAMES, KNOWN_USER_CONFIG_DOT_DIRS, is_edr_ransomware_decoy_name,
 };
 use crate::format::normalize_path_key;
 use crate::model::{FileOwnership, FileUnit, NonAppCategory, ScanRootKind, UserRules};
@@ -167,6 +167,15 @@ fn classify_non_app_core(unit: &FileUnit, rules: &UserRules) -> FileOwnership {
         return non_app_result(NonAppCategory::SourceAndGitRepos, 98, detail);
     }
 
+    // 3B. 终端安全防护软件反勒索诱饵文件/目录（严禁归为孤立残留或尝试清理）
+    if is_edr_ransomware_decoy_name(&unit.name) {
+        return non_app_result(
+            NonAppCategory::SystemAndRuntimes,
+            99,
+            "终端安全防护软件（如 Cortex XDR）反勒索诱饵文件/目录，严禁修改或清理".to_string(),
+        );
+    }
+
     // 4. 明确的临时文件、崩溃转储与着色器缓存（同步识别带前导点的缓存目录，如 ~/.thumbnails）
     let trimmed_dot_name = lower_name.trim_start_matches('.');
     if KNOWN_TEMP_AND_CACHE_DIR_NAMES.contains(&lower_name.as_str())
@@ -282,6 +291,19 @@ fn classify_non_app_core(unit: &FileUnit, rules: &UserRules) -> FileOwnership {
                 },
             );
         }
+    }
+
+    // 6C-2. Windows 下跨工具 XDG 配置目录（AppData\Roaming\xdg.config）与 GTK/FreeDesktop 最近文件清单
+    if (unit.is_dir && unit.root_kind == ScanRootKind::AppDataRoaming && lower_name == "xdg.config")
+        || (!unit.is_dir
+            && unit.root_kind == ScanRootKind::AppDataLocal
+            && lower_name == "recently-used.xbel")
+    {
+        return non_app_result(
+            NonAppCategory::ScriptsAndConfigs,
+            92,
+            format!("跨工具标准配置/桌面状态项 “{}”，不视为孤立软件残留", unit.name),
+        );
     }
 
     // 6D. 位于 AppData / Steam 库等位置但内部包含游戏或应用本地存档文件的目录 → 优先归为「游戏数据与存档」（高风险保护），防止误删本地存档
@@ -477,10 +499,12 @@ fn is_known_system_unit(unit: &FileUnit, lower_name: &str) -> bool {
     let path_lower = unit.path.to_ascii_lowercase();
     if path_lower.contains(r"\microsoft\windows\")
         || path_lower.contains(r"\programdata\microsoft\")
+        || path_lower.contains(r"\programdata\asus\")
         || path_lower.contains(r"\windows defender")
         || path_lower.contains(r"\common files\microsoft")
         || path_lower.contains(r"\common files\system")
         || path_lower.contains(r"\common files\designer")
+        || path_lower.contains(r"\common files\services")
         || lower_name.starts_with("microsoft.")
         || lower_name.starts_with("windows.")
         || lower_name.starts_with("clipsvc")
@@ -489,15 +513,19 @@ fn is_known_system_unit(unit: &FileUnit, lower_name: &str) -> bool {
     {
         return true;
     }
-    // AppData\Local\Microsoft\* 与 AppData\Roaming\Microsoft\* 下的 Windows / Microsoft 内置子系统目录
+    // AppData\{Local,Roaming,LocalLow}\Microsoft\* 下的 Windows / Microsoft 内置子系统目录
     if (path_lower.contains(r"\appdata\local\microsoft\")
-        || path_lower.contains(r"\appdata\roaming\microsoft\"))
+        || path_lower.contains(r"\appdata\roaming\microsoft\")
+        || path_lower.contains(r"\appdata\locallow\microsoft\"))
         && KNOWN_MICROSOFT_SUBSYSTEM_DIRS.contains(&lower_name)
     {
         return true;
     }
-    // Windows ClickOnce 部署容器 AppData\Local\Apps
-    if unit.is_dir && unit.root_kind == ScanRootKind::AppDataLocal && lower_name == "apps" {
+    // Windows ClickOnce 部署容器 AppData\Local\Apps 与标准公共空容器 AppData\Local\Programs\Common
+    if unit.is_dir
+        && unit.root_kind == ScanRootKind::AppDataLocal
+        && (lower_name == "apps" || path_lower.ends_with(r"\appdata\local\programs\common"))
+    {
         return true;
     }
     // Program Files 下纯硬件外设驱动 / 主板灯效 HAL 插件目录（不含 .exe，包含 Aac_* HAL、Force Feedback 或 ENE RGB 驱动目录）
@@ -721,5 +749,64 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn edr_decoys_locallow_ms_subsystems_and_xdg_config_are_not_orphan() {
+        let rules = UserRules::default();
+
+        for (name, is_dir) in [
+            ("!!!!!2673185631", true),
+            ("XORXOR10844604.doc", false),
+            ("ZZZZZ4234323830.sql", false),
+            ("dApfr296082889.pst", false),
+        ] {
+            let mut u = make_dir_unit(
+                &format!(r"C:\Users\demo\AppData\Local\{name}"),
+                name,
+                ScanRootKind::AppDataLocal,
+            );
+            u.is_dir = is_dir;
+            assert!(
+                matches!(
+                    classify_non_app_unit(&u, &rules),
+                    FileOwnership::NonApp {
+                        category: NonAppCategory::SystemAndRuntimes,
+                        ..
+                    }
+                ),
+                "反勒索诱饵 {name} 不应判为孤立残留"
+            );
+        }
+
+        let rms = make_dir_unit(
+            r"C:\Users\demo\AppData\LocalLow\Microsoft\RMSLocalStorage",
+            "RMSLocalStorage",
+            ScanRootKind::AppDataLocalLow,
+        );
+        assert!(matches!(
+            classify_non_app_unit(&rms, &rules),
+            FileOwnership::NonApp {
+                category: NonAppCategory::SystemAndRuntimes,
+                ..
+            }
+        ));
+
+        let xdg = make_dir_unit(
+            r"C:\Users\demo\AppData\Roaming\xdg.config",
+            "xdg.config",
+            ScanRootKind::AppDataRoaming,
+        );
+        assert!(matches!(
+            classify_non_app_unit(&xdg, &rules),
+            FileOwnership::NonApp {
+                category: NonAppCategory::ScriptsAndConfigs,
+                ..
+            }
+        ));
+
+        // 含中文字符的名称必须安全返回 false 且不得发生 UTF-8 切片越界
+        assert!(!crate::catalog::is_edr_ransomware_decoy_name("架构设计方案.pdf"));
+        assert!(!crate::catalog::is_edr_ransomware_decoy_name("冒险岛本地配置"));
     }
 }
