@@ -13,7 +13,7 @@ standalone_exe = "./target/release/win-software-mgr.exe"
 id = "mcp_default"
 label = "MCP 服务 + 前端（默认）"
 description = "构建右侧直显所需的 MCP 服务端与单文件前端"
-command = "pwsh"
+command = "powershell"
 args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "& scripts/build-release.ps1 -Target ui; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & scripts/build-release.ps1 -Target mcp; exit $LASTEXITCODE"]
 default = true
 
@@ -21,22 +21,29 @@ default = true
 id = "mcp_ui"
 label = "仅前端包（秒级）"
 description = "仅重编前端资源与 AGY 单文件包"
-command = "pwsh"
+command = "powershell"
 args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build-release.ps1", "-Target", "ui"]
 
 [[builds]]
 id = "full_all"
 label = "全套构建（含桌面 Release）"
 description = "同步构建前端、MCP 服务端与独立桌面 Release"
-command = "pwsh"
+command = "powershell"
 args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build-release.ps1", "-Target", "all"]
 
 [[builds]]
 id = "desktop"
 label = "仅桌面 Release"
 description = "仅更新独立桌面端可执行文件"
-command = "pwsh"
+command = "powershell"
 args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build-release.ps1", "-Target", "desktop"]
+
+[[builds]]
+id = "installer"
+label = "打包 x64 NSIS 安装包"
+description = "构建 Windows x64 简体中文双模式 NSIS 安装包、便携版、无头 CLI/MCP 与 SHA-256 清单"
+command = "powershell"
+args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build-installer.ps1"]
 
 [[artifacts]]
 label = "MCP 服务"

@@ -8,6 +8,22 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# 若本机默认 Rust 工具链为 32 位（i686）且已安装 x64 工具链，自动切换至 x64 避免架构错配
+if ([string]::IsNullOrWhiteSpace($env:RUSTUP_TOOLCHAIN)) {
+  $rustup = Get-Command rustup -ErrorAction SilentlyContinue
+  if ($rustup) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $activeTc = (& rustup show active-toolchain 2>$null) -join ' '
+    $installedTc = (& rustup toolchain list 2>$null) -join "`n"
+    $ErrorActionPreference = $prevEap
+    if ($activeTc -match 'i686' -and $installedTc -match 'stable-x86_64-pc-windows-msvc') {
+      $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-msvc'
+      Write-Host "[增量构建] 自动切换至 64 位工具链：$env:RUSTUP_TOOLCHAIN"
+    }
+  }
+}
+
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $cachePath = Join-Path $repoRoot 'target\.incremental-build-cache.json'
 $releaseDir = Join-Path $repoRoot 'target\release'

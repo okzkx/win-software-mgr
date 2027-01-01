@@ -14,8 +14,9 @@
 - 桌面端私有偏好仅落 `%LOCALAPPDATA%\WinAtlas\desktop`，MCP 插件端仅落 `--data_dir`，绝不向用户业务目录写私有工具状态。
 - `.agents/steps/` 存放 `agy-steps/v1` 开发步骤路线图与施工记录，`.agents/docs/` 存放背景设计与排查结论。
 
-## 权威验证命令
+## 权威验证与打包命令
 ```powershell
+npm run release:verify
 npm run check:arch
 npm run typecheck
 npm run test
@@ -23,4 +24,10 @@ npm run build:all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 npm run build:release
+npm run build:installer
 ```
+
+## Windows x64 打包与 GitHub 发版规范
+- `src-tauri/tauri.conf.json` 固定启用 Windows x64 NSIS 双模式（`"installMode": "both"`）与默认简体中文向导（`"languages": ["SimpChinese", "English"]`、`"displayLanguageSelector": false`）。
+- 使用 `npm run release:bump -- <ver>` 同步五处版本（`package.json`、`Cargo.toml`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`plugin.json`），使用 `npm run build:installer` 产出 `target/release-dist/v<ver>/`（含 `WinAtlas_<ver>_x64-setup.exe`、`WinAtlas_<ver>_x64.exe`、`win-software-mgr-mcp.exe`、`latest.json`/`beta.json`、`SHA256SUMS.txt` 与 `release-notes.md`）。
+- 支持通过 `.github/workflows/release.yml`（推送 `v*` 标签自动触发）或本机 `npm run release:publish -- -Version <ver>`（项目令牌放未入库的 `.env.release`）及 `/release <ver>` Skill 发布至 `okzkx/win-software-mgr` GitHub Releases。

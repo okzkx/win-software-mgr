@@ -1,0 +1,118 @@
+name: Release Windows x64 NSIS Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "可选指定版本号（默认使用当前工程版本）"
+        required: false
+        type: string
+      draft:
+        description: "以草稿模式创建 GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 配置 Rust x64 稳定工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+
+      - name: 缓存 Cargo 构建依赖
+        uses: swatinem/rust-cache@v2
+
+      - name: 安装前端依赖
+        run: npm ci
+
+      - name: 校验版本号与全仓质量门禁
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } elseif ("${{ inputs.version }}" -ne "") { "v${{ inputs.version }}" } else { "" }
+          if ($tag) {
+            node scripts/release.mjs verify $tag
+          } else {
+            node scripts/release.mjs verify
+          }
+          npm run check:arch
+          npm run typecheck
+          npm run test
+          npm run build:all
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: 构建 Windows x64 简体中文双模式 NSIS 安装包、便携版与无头 CLI/MCP
+        shell: pwsh
+        run: |
+          $ver = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart('v', 'V') } elseif ("${{ inputs.version }}" -ne "") { "${{ inputs.version }}".TrimStart('v', 'V') } else { "" }
+          if ($ver) {
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1 -Version $ver -Repo "${{ github.repository }}"
+          } else {
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1 -Repo "${{ github.repository }}"
+          }
+
+      - name: NSIS 静默安装与卸载冒烟核验
+        shell: pwsh
+        run: |
+          $ver = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $setup = Join-Path (Get-Location) "target\release-dist\v$ver\WinAtlas_${ver}_x64-setup.exe"
+          $smokeDir = Join-Path $env:TEMP "wa-nsis-smoke-$ver"
+          if (Test-Path -LiteralPath $smokeDir) { Remove-Item -LiteralPath $smokeDir -Recurse -Force }
+          $installProc = Start-Process -FilePath $setup -ArgumentList @('/S', '/CURRENTUSER', "/D=$smokeDir") -PassThru -Wait
+          if ($installProc.ExitCode -ne 0) { throw "NSIS 静默安装失败，ExitCode=$($installProc.ExitCode)" }
+
+          $installedExe = Join-Path $smokeDir 'win-software-mgr.exe'
+          $uninstaller = Join-Path $smokeDir 'uninstall.exe'
+          if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) { throw "未找到安装后的主程序：$installedExe" }
+          if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw "未找到卸载程序：$uninstaller" }
+
+          $productVer = (Get-Item -LiteralPath $installedExe).VersionInfo.ProductVersion
+          if ($productVer -notlike "$ver*") { throw "安装程序版本不匹配：期望 $ver，实际 $productVer" }
+
+          $outLog = Join-Path $env:TEMP "wa-self-check-$ver.txt"
+          $scProc = Start-Process -FilePath $installedExe -ArgumentList @('--state-dir', (Join-Path $env:TEMP "wa-smoke-state-$ver"), '--self-check') -RedirectStandardOutput $outLog -PassThru -Wait
+          if ($scProc.ExitCode -ne 0) { throw "安装后 --self-check 失败，ExitCode=$($scProc.ExitCode)" }
+          $scText = Get-Content -LiteralPath $outLog -Raw -Encoding UTF8
+          Write-Host $scText
+          if ($scText -notmatch 'status:\s*ok' -or $scText -notmatch 'arch:\s*x86_64') {
+            throw "自检输出异常：$scText"
+          }
+
+          $uninstProc = Start-Process -FilePath $uninstaller -ArgumentList @('/S', "_?=$smokeDir") -PassThru -Wait
+          if ($uninstProc.ExitCode -ne 0) { throw "NSIS 静默卸载失败，ExitCode=$($uninstProc.ExitCode)" }
+          Start-Sleep -Seconds 2
+          if (Test-Path -LiteralPath $installedExe) { throw "卸载后主程序仍残留：$installedExe" }
+          Remove-Item -LiteralPath $smokeDir -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $outLog -Force -ErrorAction SilentlyContinue
+
+      - name: 发布到 GitHub Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $pubArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/publish-release.ps1', '-Version', $ver, '-Repo', "${{ github.repository }}", '-SkipTagPush')
+          if ("${{ inputs.draft }}" -eq "true") {
+            $pubArgs += '-Draft'
+          }
+          & powershell @pubArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

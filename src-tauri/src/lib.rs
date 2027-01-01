@@ -10,20 +10,22 @@ use std::sync::Arc;
 use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, WindowEvent};
 
 use win_software_mgr::prefs::{
-    ActiveViewId, DisplayRect, clamp_ui_zoom, sanitize_window_bounds,
+    ActiveViewId, DisplayRect, clamp_ui_zoom, resolve_default_prefs_dir, sanitize_window_bounds,
 };
 use win_software_mgr::service::WinAtlasService;
 
 use crate::commands::DesktopLaunchHintsDto;
 
-/// 桌面启动命令行参数（便于快捷键启动与自动化真机验收隔离状态目录）
-#[derive(Debug, Clone, Default)]
+/// 桌面启动命令行参数（便于快捷键启动、安装包自检冒烟与自动化真机验收隔离状态目录）
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DesktopCliOptions {
     pub state_dir: Option<PathBuf>,
     pub catalog_dir: Option<PathBuf>,
     pub initial_view: Option<ActiveViewId>,
     pub open_settings_tab: Option<String>,
     pub no_auto_scan: bool,
+    pub show_version: bool,
+    pub self_check: bool,
 }
 
 impl DesktopCliOptions {
@@ -33,6 +35,16 @@ impl DesktopCliOptions {
         let mut i = 1usize;
         while i < args.len() {
             let a = &args[i];
+            if a == "--version" || a == "-V" {
+                opts.show_version = true;
+                i += 1;
+                continue;
+            }
+            if a == "--self-check" {
+                opts.self_check = true;
+                i += 1;
+                continue;
+            }
             if a == "--state-dir" && i + 1 < args.len() {
                 opts.state_dir = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
@@ -80,6 +92,24 @@ impl DesktopCliOptions {
         }
         opts
     }
+}
+
+/// 生成桌面可执行文件无头自检报告（用于 NSIS 安装冒烟与终端快速排查，不弹窗口）
+pub fn format_desktop_self_check(opts: &DesktopCliOptions) -> String {
+    let prefs_dir = opts
+        .state_dir
+        .clone()
+        .unwrap_or_else(resolve_default_prefs_dir);
+    format!(
+        "win-software-mgr v{}\narch: {}\nstate_dir: {}\noverride: {}\nstatus: ok",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH,
+        prefs_dir.display(),
+        opts.state_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "<default>".to_string()),
+    )
 }
 
 pub struct AppState {
@@ -258,4 +288,34 @@ fn persist_window_bounds(window: &tauri::WebviewWindow, svc: &WinAtlasService) {
         }
     }
     let _ = svc.save_preferences(prefs);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_cli_parses_version_and_self_check_flags() {
+        let opts = DesktopCliOptions::parse_from([
+            "win-software-mgr.exe".to_string(),
+            "--state-dir".to_string(),
+            r"C:\Temp\wa-test".to_string(),
+            "--self-check".to_string(),
+        ]);
+        assert_eq!(opts.state_dir, Some(PathBuf::from(r"C:\Temp\wa-test")));
+        assert!(opts.self_check);
+        assert!(!opts.show_version);
+
+        let report = format_desktop_self_check(&opts);
+        assert!(report.contains(env!("CARGO_PKG_VERSION")));
+        assert!(report.contains("status: ok"));
+        assert!(report.contains(r"C:\Temp\wa-test"));
+
+        let opts2 = DesktopCliOptions::parse_from([
+            "win-software-mgr.exe".to_string(),
+            "-V".to_string(),
+        ]);
+        assert!(opts2.show_version);
+        assert!(!opts2.self_check);
+    }
 }

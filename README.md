@@ -36,6 +36,17 @@
          scanner / fs_tree / classifier / catalog / actions / prefs / mcp
 ```
 
+## 下载与安装（Windows x64）
+
+前往 [GitHub Releases](https://github.com/okzkx/win-software-mgr/releases/latest) 下载最新版本（Windows 10 / 11 x64，内置 WebView2 Runtime）：
+
+- **NSIS 安装包（推荐）**：`WinAtlas_<ver>_x64-setup.exe` —— 默认简体中文向导，安装时可自由选择「仅当前用户」或「所有用户（系统目录）」（`installMode: "both"`）。
+- **绿色便携版**：`WinAtlas_<ver>_x64.exe` —— 免安装单文件，双击即可运行（支持 `--state-dir <目录>` 隔离配置与 `--self-check` 自检）。
+- **纯 Rust 无头 CLI & MCP 服务**：`win-software-mgr-mcp.exe` —— 零窗口依赖，提供 `--self-check`、`scan`、`apps`、`folders` 命令行诊断与 22 项 AI 磁盘治理 MCP 工具。
+- **完整性校验**：随版附带 `SHA256SUMS.txt` 与 `latest.json`（测试版为 `beta.json`），可用 `Get-FileHash <文件名> -Algorithm SHA256` 核对。
+
+更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 快速开始与常用命令
 
 ### 1. 安装依赖与开发运行
@@ -51,13 +62,34 @@ npm run tauri:dev
 npm run build:release
 ```
 
-### 2. 直接放进 `app-platform` 右侧原生直显
+### 2. 打包 Windows x64 NSIS 安装包与发布 GitHub Release
+
+```powershell
+# 1. 一键同步版本号（五处同步：package.json / Cargo.toml / src-tauri/Cargo.toml / src-tauri/tauri.conf.json / plugin.json）
+npm run release:bump -- 0.2.0
+npm run release:verify -- v0.2.0
+
+# 2. 构建 Windows x64 简体中文双模式 NSIS 安装包 + 便携版 + 无头 CLI/MCP + latest.json + SHA256SUMS.txt
+#    产物归档至 target/release-dist/v<ver>/
+npm run build:installer
+
+# 3. 方式 A：使用项目级令牌本机发布到 GitHub Releases（令牌放未入库的 .env.release，模板见 .env.release.example）
+npm run release:publish -- -Version 0.2.0
+
+# 4. 方式 B：直接推送 v<ver> 标签，由 .github/workflows/release.yml 在 windows-latest 自动构建、冒烟并发布
+git tag -a v0.2.0 -m "Release v0.2.0"
+git push origin v0.2.0
+```
+
+- **项目级发版 Skill**：日常发版可直接在本仓库对话中调用 `/release <版本号>`（定义见 [.agents/skills/release/SKILL.md](.agents/skills/release/SKILL.md)），自动串行完成版本同步、全仓门禁、NSIS 打包、静默安装冒烟与 GitHub Release 发布。
+
+### 3. 直接放进 `app-platform` 右侧原生直显
 
 1. 执行 `npm run build:release` 生成 `dist/agy-app.html`、`target/release/win-software-mgr-mcp.exe` 与 `target/release/win-software-mgr.exe`。
-2. 在 `app-platform` 中添加本仓库目录 `F:\okzkx\win-software-mgr`（或点击指挥卡「重新探测」）。
-3. `app-platform` 探测到根目录 `mcp_config.json` 与 `plugin.json` 后会自动识别为 **「Tauri / MCP 右侧直显」**：点击左侧卡片即可在右侧零损铺开完整工作台、实时同步暖纸 / 深色 / 羊皮纸主题，并支持右上角「另开原生独立窗」直接启动 `win-software-mgr.exe`。
+2. 在 `app-platform` 中添加本仓库目录（或点击指挥卡「重新探测」）。
+3. `app-platform` 探测到根目录 `app-platform.toml`、`mcp_config.json` 与 `plugin.json` 后会自动识别为 **「Tauri / MCP 右侧直显」**：点击左侧卡片即可在右侧零损铺开完整工作台、实时同步暖纸 / 深色 / 浅白三套主题，并支持右上角「另开原生独立窗」直接启动 `win-software-mgr.exe`。
 
-### 3. CLI 诊断与 AI 助手 MCP 接入（22 项治理工具 + SEP-1865 面板）
+### 4. CLI 诊断与 AI 助手 MCP 接入（22 项治理工具 + SEP-1865 面板）
 
 ```powershell
 # 输出可直接粘贴进 Antigravity / MCP 客户端的配置 JSON 片段

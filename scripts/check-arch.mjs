@@ -75,9 +75,16 @@ if (!csp.includes("font-src 'self' data:")) {
   errors.push("src-tauri/tauri.conf.json CSP 必须显式放行 font-src 'self' data:");
 }
 
-const nsis = tauriConf?.bundle?.windows?.nsis;
+const bundle = tauriConf?.bundle;
+if (!bundle || bundle.active !== true || !Array.isArray(bundle.targets) || !bundle.targets.includes('nsis')) {
+  errors.push('src-tauri/tauri.conf.json bundle 必须开启 active: true 且 targets 包含 "nsis"');
+}
+const nsis = bundle?.windows?.nsis;
 if (!nsis || nsis.installMode !== 'both' || !Array.isArray(nsis.languages) || !nsis.languages.includes('SimpChinese')) {
   errors.push('src-tauri/tauri.conf.json bundle.windows.nsis 必须配置 installMode: "both" 且包含 SimpChinese');
+}
+if (nsis && nsis.displayLanguageSelector !== false) {
+  errors.push('src-tauri/tauri.conf.json bundle.windows.nsis.displayLanguageSelector 建议设为 false（默认直接进入简体中文向导）');
 }
 
 // 5. theme.css 三主题与 SEP-1865 防漂白派生红线
