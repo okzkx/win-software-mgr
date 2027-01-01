@@ -1,0 +1,55 @@
+schema = "app-platform/v1"
+name = "电脑应用管理"
+group = "效率插件"
+tech = "Tauri v2 + MCP"
+
+[mcp]
+server_name = "winatlas"
+command = "./target/release/win-software-mgr-mcp.exe"
+args = ["--mcp", "--plugin-root=${PLUGIN_ROOT}", "--data_dir=${PLUGIN_DATA}"]
+standalone_exe = "./target/release/win-software-mgr.exe"
+
+[[builds]]
+id = "mcp_default"
+label = "MCP 服务 + 前端（默认）"
+description = "构建右侧直显所需的 MCP 服务端与单文件前端"
+command = "pwsh"
+args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "& scripts/build-release.ps1 -Target ui; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & scripts/build-release.ps1 -Target mcp; exit $LASTEXITCODE"]
+default = true
+
+[[builds]]
+id = "mcp_ui"
+label = "仅前端包（秒级）"
+description = "仅重编前端资源与 AGY 单文件包"
+command = "pwsh"
+args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build-release.ps1", "-Target", "ui"]
+
+[[builds]]
+id = "full_all"
+label = "全套构建（含桌面 Release）"
+description = "同步构建前端、MCP 服务端与独立桌面 Release"
+command = "pwsh"
+args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build-release.ps1", "-Target", "all"]
+
+[[builds]]
+id = "desktop"
+label = "仅桌面 Release"
+description = "仅更新独立桌面端可执行文件"
+command = "pwsh"
+args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build-release.ps1", "-Target", "desktop"]
+
+[[artifacts]]
+label = "MCP 服务"
+path = "target/release/win-software-mgr-mcp.exe"
+watch = ["src", "Cargo.toml", "Cargo.lock"]
+
+[[artifacts]]
+label = "MCP 前端包"
+path = "dist/agy-app.html"
+watch = ["ui/src", "package.json"]
+
+[[artifacts]]
+label = "桌面 Release"
+path = "target/release/win-software-mgr.exe"
+watch = ["src", "src-tauri/src", "src-tauri/tauri.conf.json", "ui/src"]
+optional = true
